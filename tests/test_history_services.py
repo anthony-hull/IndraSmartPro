@@ -61,9 +61,8 @@ async def _load(hass: HomeAssistant, entry: MockConfigEntry) -> MockConfigEntry:
 
 @pytest.fixture
 async def loaded(london, config_entry, api) -> MockConfigEntry:
-    """One loaded Indra entry, with the history action registered."""
+    """One loaded Indra entry; loading the integration registers the action."""
     await _load(london, config_entry)
-    async_register_history_services(london)
     return config_entry
 
 
@@ -162,7 +161,7 @@ async def test_the_entry_must_be_named_when_several_are_loaded(
     with pytest.raises(ServiceValidationError) as err:
         await _get_sessions(london, start_date=FEB_1, end_date=FEB_28)
 
-    assert err.value.translation_key == "config_entry_required"
+    assert err.value.translation_key == "multiple_entries"
 
 
 async def test_a_named_entry_is_used_when_several_are_loaded(
@@ -177,20 +176,24 @@ async def test_a_named_entry_is_used_when_several_are_loaded(
     assert response["count"] == len(started_between(records, FEB_1, FEB_28))
 
 
-@pytest.mark.parametrize("entry_id", ["no-such-entry", "unloaded"])
-async def test_an_entry_that_is_not_a_loaded_indra_entry_is_refused(
-    london, loaded, entry_id
-) -> None:
-    if entry_id == "unloaded":
-        assert await london.config_entries.async_unload(loaded.entry_id)
-        entry_id = loaded.entry_id
+async def test_an_unknown_entry_is_refused(london, loaded) -> None:
+    with pytest.raises(ServiceValidationError) as err:
+        await _get_sessions(
+            london, start_date=FEB_1, end_date=FEB_28, config_entry_id="no-such-entry"
+        )
+
+    assert err.value.translation_key == "entry_not_found"
+
+
+async def test_an_unloaded_entry_is_refused(london, loaded) -> None:
+    assert await london.config_entries.async_unload(loaded.entry_id)
 
     with pytest.raises(ServiceValidationError) as err:
         await _get_sessions(
-            london, start_date=FEB_1, end_date=FEB_28, config_entry_id=entry_id
+            london, start_date=FEB_1, end_date=FEB_28, config_entry_id=loaded.entry_id
         )
 
-    assert err.value.translation_key == "config_entry_not_loaded"
+    assert err.value.translation_key == "entry_not_loaded"
 
 
 async def test_an_entry_of_another_integration_is_refused(london, loaded) -> None:
@@ -202,7 +205,7 @@ async def test_an_entry_of_another_integration_is_refused(london, loaded) -> Non
             london, start_date=FEB_1, end_date=FEB_28, config_entry_id=other.entry_id
         )
 
-    assert err.value.translation_key == "config_entry_not_loaded"
+    assert err.value.translation_key == "entry_not_found"
 
 
 async def test_the_action_explains_when_no_charger_is_loaded(london) -> None:
@@ -211,7 +214,7 @@ async def test_the_action_explains_when_no_charger_is_loaded(london) -> None:
     with pytest.raises(ServiceValidationError) as err:
         await _get_sessions(london, start_date=FEB_1, end_date=FEB_28)
 
-    assert err.value.translation_key == "no_config_entry_loaded"
+    assert err.value.translation_key == "no_loaded_entries"
 
 
 def _history_raises(entry: MockConfigEntry, error: Exception):

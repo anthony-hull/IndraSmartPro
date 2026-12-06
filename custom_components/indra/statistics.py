@@ -34,7 +34,6 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.components.recorder.util import get_instance
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -44,6 +43,7 @@ from homeassistant.util import dt as dt_util
 from .api import IndraApi, IndraApiError
 from .const import DOMAIN
 from .data import IndraConfigEntry
+from .entry_lookup import loaded_indra_entry
 from .sessions import ChargingSession
 
 _LOGGER = logging.getLogger(__name__)
@@ -234,27 +234,10 @@ def _validation_error(key: str) -> ServiceValidationError:
     return ServiceValidationError(translation_domain=DOMAIN, translation_key=key)
 
 
-def _resolve_entry(hass: HomeAssistant, entry_id: str | None) -> IndraConfigEntry:
-    """The loaded config entry the action should use."""
-    if entry_id is None:
-        entries = hass.config_entries.async_loaded_entries(DOMAIN)
-        if not entries:
-            raise _validation_error("no_loaded_entries")
-        if len(entries) > 1:
-            raise _validation_error("multiple_entries")
-        return entries[0]
-    entry = hass.config_entries.async_get_entry(entry_id)
-    if entry is None or entry.domain != DOMAIN:
-        raise _validation_error("entry_not_found")
-    if entry.state is not ConfigEntryState.LOADED:
-        raise _validation_error("entry_not_loaded")
-    return entry
-
-
 async def _async_handle_import(call: ServiceCall) -> None:
     """Run indra.import_statistics."""
     hass = call.hass
-    entry = _resolve_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
+    entry = loaded_indra_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
     today = dt_util.now().date()
     start_date = call.data.get(ATTR_START_DATE) or default_start_date(today)
     if start_date > today:

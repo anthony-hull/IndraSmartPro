@@ -47,11 +47,10 @@ def _api_mocks(active=(ACTIVE_ELSEWHERE, ACTIVE_HERE), **overrides):
 
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> str:
-    """Load the entry, register the actions; return the charger's device id."""
+    """Load the entry (which registers the actions); return the charger's device id."""
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    async_register_command_services(hass)
     device = dr.async_get(hass).async_get_device({(DOMAIN, fixtures.DEVICE_UID)})
     return device.id
 

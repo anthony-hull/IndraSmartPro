@@ -10,7 +10,6 @@ from datetime import date
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import (
     HomeAssistant,
     ServiceCall,
@@ -24,6 +23,7 @@ from homeassistant.helpers import config_validation as cv
 from .api import IndraApiError, IndraAuthError
 from .const import DOMAIN
 from .data import IndraConfigEntry
+from .entry_lookup import loaded_indra_entry
 from .history_coordinator import EnergySummary
 from .sessions import ChargingSession
 
@@ -52,7 +52,7 @@ def async_register_history_services(hass: HomeAssistant) -> None:
 
     async def _get_sessions(call: ServiceCall) -> ServiceResponse:
         start, end = _date_range(call)
-        entry = _loaded_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
+        entry = loaded_indra_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
         sessions = await _async_fetch_sessions(hass, entry, start, end)
         return _response(sessions)
 
@@ -82,25 +82,6 @@ def _date_range(call: ServiceCall) -> tuple[date, date]:
     if (end - start).days + 1 > MAX_HISTORY_DAYS:
         raise _validation_error("history_range_too_long", max_days=str(MAX_HISTORY_DAYS))
     return start, end
-
-
-def _loaded_entry(hass: HomeAssistant, entry_id: str | None) -> IndraConfigEntry:
-    """The Indra entry to read from: the one named, or the only one loaded."""
-    if entry_id is not None:
-        entry = hass.config_entries.async_get_entry(entry_id)
-        if (
-            entry is None
-            or entry.domain != DOMAIN
-            or entry.state is not ConfigEntryState.LOADED
-        ):
-            raise _validation_error("config_entry_not_loaded")
-        return entry
-    loaded = hass.config_entries.async_loaded_entries(DOMAIN)
-    if not loaded:
-        raise _validation_error("no_config_entry_loaded")
-    if len(loaded) > 1:
-        raise _validation_error("config_entry_required")
-    return loaded[0]
 
 
 async def _async_fetch_sessions(

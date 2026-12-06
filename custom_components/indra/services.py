@@ -11,9 +11,17 @@ from collections.abc import Callable
 
 from homeassistant.core import HomeAssistant, callback
 
+from .command_services import async_register_command_services
+from .history_services import async_register_history_services
+from .statistics import async_register_statistics_services
+
 type ServiceRegistrar = Callable[[HomeAssistant], None]
 
-SERVICE_REGISTRARS: tuple[ServiceRegistrar, ...] = ()
+SERVICE_REGISTRARS: tuple[ServiceRegistrar, ...] = (
+    async_register_history_services,
+    async_register_statistics_services,
+    async_register_command_services,
+)
 
 
 @callback

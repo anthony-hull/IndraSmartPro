@@ -21,3 +21,21 @@ async def test_setting_up_the_integration_runs_every_service_registrar(
     for registrar in registrars:
         registrar.assert_called_once_with(hass)
 
+
+
+INDRA_ACTIONS = {
+    "get_sessions",
+    "import_statistics",
+    "pause_charging",
+    "resume_charging",
+    "interrupt_charging",
+}
+
+
+async def test_every_indra_action_exists_once_the_integration_is_set_up(
+    hass: HomeAssistant,
+) -> None:
+    """Without listing a registrar here, its actions exist only in the tests."""
+    assert await async_setup_component(hass, DOMAIN, {})
+
+    assert set(hass.services.async_services_for_domain(DOMAIN)) == INDRA_ACTIONS

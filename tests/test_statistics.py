@@ -212,7 +212,6 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    async_register_statistics_services(hass)
 
 
 async def _import(hass: HomeAssistant, **data) -> None:
