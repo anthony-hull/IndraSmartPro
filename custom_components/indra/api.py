@@ -4,13 +4,31 @@ import base64
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
-import requests
+from datetime import date, datetime, timezone
 from typing import Any
+
+import requests
 
 from .const import API_URL, REQUEST_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
+
+
+_NOT_FOUND_STATUSES = (204, 404)
+
+
+def _uid(value: str) -> str:
+    """Return ``value`` as a canonical UUID string, or raise ValueError.
+
+    Ids are put into URL paths, so anything that isn't a UUID (a slash, a
+    query string) is refused before a request is made.
+    """
+    return str(uuid.UUID(str(value)))
+
+
+def _optional_query(name: str, value: str | None) -> dict[str, str] | None:
+    """A one-item query string for an optional UUID parameter."""
+    return None if value is None else {name: _uid(value)}
 
 
 class IndraApiError(Exception):
@@ -38,7 +56,13 @@ class IndraApi:
         if jwt_token:
             self._session.headers["Authorization"] = f"Bearer {jwt_token}"
 
-    def _request(self, method: str, url: str, name: str) -> requests.Response:
+    def _request(
+        self,
+        method: str,
+        url: str,
+        name: str,
+        params: dict[str, str] | None = None,
+    ) -> requests.Response:
         """Send a request with a timeout.
 
         Without a timeout a request that never gets an answer blocks its
@@ -51,11 +75,35 @@ class IndraApi:
         text repeats the URL, so only the error type is kept.
         """
         try:
-            return self._session.request(method, url, timeout=REQUEST_TIMEOUT)
+            return self._session.request(
+                method, url, params=params, timeout=REQUEST_TIMEOUT
+            )
         except requests.RequestException as err:
             raise IndraApiError(
                 f"{method} {name} failed: {type(err).__name__}"
             ) from None
+
+    def _get_json(
+        self, path: str, name: str, params: dict[str, str] | None = None
+    ) -> Any | None:
+        """GET a JSON resource, raising on any failure except "not there".
+
+        Returns None for 204 and 404 (no such record, or no tariff set).
+        A 401 raises IndraAuthError so the caller can refresh the token;
+        anything else raises IndraApiError, so a server fault is never
+        mistaken for an empty history.
+        """
+        response = self._request("GET", f"{API_URL}{path}", name, params)
+        if response.status_code in _NOT_FOUND_STATUSES:
+            return None
+        if response.status_code == 401:
+            raise IndraAuthError("Authentication failed")
+        if response.status_code != 200:
+            raise IndraApiError(f"GET {name} returned HTTP {response.status_code}")
+        try:
+            return response.json()
+        except ValueError:
+            raise IndraApiError(f"GET {name} returned a body that is not JSON") from None
 
     def _command(
         self, method: str, url: str, name: str, ok_statuses: tuple[int, ...]
@@ -216,3 +264,91 @@ class IndraApi:
                 if txn.get("deviceUId") == device_uid:
                     return txn
         return None
+
+    # -- charging history and reports (read-only) ----------------------------
+
+    def get_transaction_index(
+        self, year: int, month: int, vehicle_uid: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List the sessions started in a month: ``[{id, localStartDate}]``."""
+        date(year, month, 1)  # raises ValueError for an impossible month
+        result = self._get_json(
+            f"/api/reports/transactions/index/{year}/{month}",
+            "transaction_index",
+            _optional_query("vehicleUId", vehicle_uid),
+        )
+        return result or []
+
+    def get_transaction(self, transaction_id: str) -> dict[str, Any] | None:
+        """One session: start, end, totals, subTotals, chargeOwner, events."""
+        return self._get_json(
+            f"/api/reports/transactions/{_uid(transaction_id)}", "transaction"
+        )
+
+    def get_transaction_telemetry(self, transaction_id: str) -> list[dict[str, Any]]:
+        """Power samples for one session: ``[{time, powerKw, tariffRateType}]``."""
+        result = self._get_json(
+            f"/api/reports/transactions/{_uid(transaction_id)}/telemetry",
+            "transaction_telemetry",
+        )
+        return result or []
+
+    def get_daily_report(self, day: date) -> dict[str, Any] | None:
+        """Energy totals for one day."""
+        return self._get_json(
+            f"/api/reports/daily/{day.year}/{day.month}/{day.day}", "daily_report"
+        )
+
+    def get_weekly_report(self, year: int, week: int) -> dict[str, Any] | None:
+        """Energy totals for an ISO week, with a report per day."""
+        date.fromisocalendar(year, week, 1)  # raises ValueError for a bad week
+        return self._get_json(f"/api/reports/weekly/{year}/{week}", "weekly_report")
+
+    def get_monthly_report(self, year: int, month: int) -> dict[str, Any] | None:
+        """Energy totals for a month, with a report per day."""
+        date(year, month, 1)  # raises ValueError for an impossible month
+        return self._get_json(f"/api/reports/monthly/{year}/{month}", "monthly_report")
+
+    # -- tariffs (read-only) ----------------------------------------------------
+
+    def get_device_tariff(self, device_uid: str) -> dict[str, Any] | None:
+        """The tariff set on a charger, or None if none is set."""
+        return self._get_json(f"/api/devices/{_uid(device_uid)}/tariff", "device_tariff")
+
+    def get_suppliers(self) -> list[dict[str, Any]]:
+        """Electricity suppliers Indra knows about."""
+        return self._get_json("/api/suppliers", "suppliers") or []
+
+    def get_supplier_tariffs(
+        self, supplier_uid: str, location_uid: str | None = None
+    ) -> list[dict[str, Any]]:
+        """A supplier's tariffs: ``[{tariffUid, tariffName}]``."""
+        result = self._get_json(
+            f"/api/suppliers/{_uid(supplier_uid)}/tariffs",
+            "supplier_tariffs",
+            _optional_query("locationUId", location_uid),
+        )
+        return result or []
+
+    def get_tariff(self, tariff_uid: str) -> dict[str, Any] | None:
+        """One tariff with its rates."""
+        return self._get_json(f"/api/tariffs/{_uid(tariff_uid)}", "tariff")
+
+    # -- live transaction state (read-only) -------------------------------------
+
+    def get_active_transaction(
+        self, device_uid: str, vehicle_uid: str
+    ) -> dict[str, Any] | None:
+        """State of the session in progress for a charger and vehicle."""
+        return self._get_json(
+            f"/api/transactions/{_uid(device_uid)}/{_uid(vehicle_uid)}/active",
+            "active_transaction",
+        )
+
+    def get_active_transactions(self) -> list[dict[str, Any]]:
+        """Every session in progress on the account, with pause/interrupt state."""
+        return self._get_json("/api/v1/transactions/active", "active_transactions") or []
+
+    def get_rightcharge_integration(self) -> dict[str, Any] | None:
+        """Whether the Rightcharge integration is active: ``{active}``."""
+        return self._get_json("/api/v1/integration/rightcharge", "rightcharge")
