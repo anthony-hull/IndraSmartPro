@@ -1,0 +1,186 @@
+"""Report which Indra swagger operations the integration's API client calls.
+
+Usage (from the repository root):
+
+    python scripts/swagger_coverage.py          # rewrite docs/coverage.md
+    python scripts/swagger_coverage.py --check  # exit 1 if it is out of date
+
+The client side is read from ``custom_components/indra/api.py`` with ``ast``:
+inside each method, every ``f"{API_URL}/path..."`` literal is paired with the
+HTTP verb string used in the same method. No network access is needed; the
+swagger is the copy in ``docs/swagger.json`` (refresh it from
+https://api.indra.co.uk/swagger/v1/swagger.json).
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SWAGGER_PATH = ROOT / "docs" / "swagger.json"
+API_PATH = ROOT / "custom_components" / "indra" / "api.py"
+REPORT_PATH = ROOT / "docs" / "coverage.md"
+
+HTTP_VERBS = ("GET", "POST", "PUT", "DELETE", "PATCH")
+PARAMETER = "{}"
+SUMMARY_MAX_LENGTH = 90
+
+
+@dataclass(frozen=True)
+class Row:
+    """One swagger operation and the client method that calls it, if any."""
+
+    method: str
+    path: str
+    summary: str
+    client_method: str | None
+
+
+def _normalise(path: str) -> str:
+    """Replace every ``{name}`` with ``{}`` so parameter names don't matter."""
+    return re.sub(r"\{[^}]*\}", PARAMETER, path)
+
+
+def _url_path(node: ast.JoinedStr) -> str | None:
+    """The path of an ``f"{API_URL}/..."`` literal, with holes as ``{}``."""
+    first, *rest = node.values
+    is_api_url = (
+        isinstance(first, ast.FormattedValue)
+        and isinstance(first.value, ast.Name)
+        and first.value.id == "API_URL"
+    )
+    if not is_api_url:
+        return None
+    return "".join(
+        part.value if isinstance(part, ast.Constant) else PARAMETER for part in rest
+    )
+
+
+def implemented_endpoints(api_source: str) -> dict[tuple[str, str], str]:
+    """Map (verb, normalised path) to the client method that calls it."""
+    found: dict[tuple[str, str], str] = {}
+    for function in ast.walk(ast.parse(api_source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        nodes = list(ast.walk(function))
+        paths = [p for n in nodes if isinstance(n, ast.JoinedStr) and (p := _url_path(n))]
+        verbs = [
+            n.value for n in nodes if isinstance(n, ast.Constant) and n.value in HTTP_VERBS
+        ]
+        for verb, path in zip(verbs, paths):
+            found[(verb, path)] = function.name
+    return found
+
+
+def _segments_match(client_path: str, swagger_path: str) -> int | None:
+    """Count literal segments shared by the two paths, or None if they differ."""
+    client, swagger = client_path.split("/"), _normalise(swagger_path).split("/")
+    if len(client) != len(swagger):
+        return None
+    literal_matches = 0
+    for client_segment, swagger_segment in zip(client, swagger):
+        if client_segment == swagger_segment and client_segment != PARAMETER:
+            literal_matches += 1
+        elif swagger_segment != PARAMETER:
+            return None
+    return literal_matches
+
+
+def _best_swagger_match(
+    swagger: dict, verb: str, client_path: str
+) -> str | None:
+    """The swagger path a client call targets, preferring literal matches.
+
+    ``/transactions/latest`` fits both ``/transactions/latest`` and
+    ``/transactions/{id}``; the one with more literal segments wins.
+    """
+    best, best_score = None, -1
+    for swagger_path, operations in swagger["paths"].items():
+        if verb.lower() not in operations:
+            continue
+        score = _segments_match(client_path, swagger_path)
+        if score is not None and score > best_score:
+            best, best_score = swagger_path, score
+    return best
+
+
+def build_rows(swagger: dict, implemented: dict[tuple[str, str], str]) -> list[Row]:
+    """One row per swagger operation, in swagger order."""
+    claimed: dict[tuple[str, str], str] = {}
+    for (verb, client_path), client_method in implemented.items():
+        target = _best_swagger_match(swagger, verb, client_path)
+        if target is not None:
+            claimed[(verb, target)] = client_method
+
+    rows = []
+    for path, operations in swagger["paths"].items():
+        for verb in HTTP_VERBS:
+            operation = operations.get(verb.lower())
+            if operation is None:
+                continue
+            summary = " ".join((operation.get("summary") or "").split())
+            if len(summary) > SUMMARY_MAX_LENGTH:
+                summary = summary[: SUMMARY_MAX_LENGTH - 1].rstrip() + "…"
+            rows.append(Row(verb, path, summary.replace("|", "/"), claimed.get((verb, path))))
+    return rows
+
+
+def unknown_client_endpoints(
+    swagger: dict, implemented: dict[tuple[str, str], str]
+) -> list[tuple[str, str, str]]:
+    """Client calls that match no swagger operation (typos, retired routes)."""
+    return [
+        (verb, path, method)
+        for (verb, path), method in implemented.items()
+        if _best_swagger_match(swagger, verb, path) is None
+    ]
+
+
+def render_markdown(rows: list[Row], unknown: list[tuple[str, str, str]]) -> str:
+    """The coverage report as markdown."""
+    done = sum(row.client_method is not None for row in rows)
+    lines = [
+        "# Swagger coverage",
+        "",
+        "Generated by `python scripts/swagger_coverage.py` from `docs/swagger.json` and",
+        "`custom_components/indra/api.py`. Do not edit by hand; a test fails when it is stale.",
+        "",
+        f"**{done} of {len(rows)} swagger operations have a client method.**",
+        "",
+        "| Method | Path | Summary | Implemented |",
+        "|---|---|---|---|",
+    ]
+    for row in rows:
+        status = f"yes (`{row.client_method}`)" if row.client_method else "no"
+        lines.append(f"| {row.method} | `{row.path}` | {row.summary} | {status} |")
+    if unknown:
+        lines += ["", "## Client calls with no swagger operation", ""]
+        lines += [f"- {verb} `{path}` in `{method}`" for verb, path, method in unknown]
+    return "\n".join(lines) + "\n"
+
+
+def generate() -> str:
+    """The report for the committed swagger and client."""
+    swagger = json.loads(SWAGGER_PATH.read_text())
+    implemented = implemented_endpoints(API_PATH.read_text())
+    return render_markdown(
+        build_rows(swagger, implemented),
+        unknown_client_endpoints(swagger, implemented),
+    )
+
+
+def main(argv: list[str]) -> int:
+    report = generate()
+    if "--check" in argv:
+        return 0 if REPORT_PATH.read_text() == report else 1
+    REPORT_PATH.write_text(report)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
