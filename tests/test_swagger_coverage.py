@@ -127,3 +127,23 @@ def test_every_committed_exclusion_names_an_unimplemented_swagger_operation():
 
     assert cov.invalid_exclusions(swagger, cov.implemented_endpoints(source), cov.EXCLUDED) == []
 
+
+
+def test_every_remaining_gap_is_either_a_transaction_command_or_the_password_login():
+    """Anything not implemented and not excluded is work another change owns."""
+    swagger = json.loads((ROOT / "docs" / "swagger.json").read_text())
+    source = (ROOT / "custom_components" / "indra" / "api.py").read_text()
+    rows = cov.build_rows(swagger, cov.implemented_endpoints(source), cov.EXCLUDED)
+
+    gaps = {row.path for row in rows if not row.client_method and not row.excluded_reason}
+
+    assert gaps == {"/api/authorize/token"} | {
+        p for p in gaps if p.startswith("/api/transactions/{transactionUid}/")
+    }
+
+
+def test_every_client_call_exists_in_the_swagger():
+    swagger = json.loads((ROOT / "docs" / "swagger.json").read_text())
+    source = (ROOT / "custom_components" / "indra" / "api.py").read_text()
+
+    assert cov.unknown_client_endpoints(swagger, cov.implemented_endpoints(source)) == []
