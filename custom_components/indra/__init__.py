@@ -13,6 +13,7 @@ from .api import IndraApi, IndraApiError
 from .const import CONF_JWT_TOKEN, CONF_MOBILE_KEY, DOMAIN
 from .coordinator import IndraDataUpdateCoordinator
 from .data import IndraConfigEntry, IndraRuntimeData
+from .history_coordinator import IndraHistoryCoordinator
 from .services import async_setup_services
 from .sessions import (
     STORAGE_KEY as SESSIONS_STORAGE_KEY,
@@ -75,11 +76,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
 
+    history = SessionHistory(
+        hass, api, Store(hass, SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY)
+    )
+    history_coordinator = IndraHistoryCoordinator(hass, entry, history)
+    # The monthly totals are extras: if the history cannot be read, the
+    # charger still loads and those sensors stay unavailable until it can.
+    await history_coordinator.async_refresh()
+
     entry.runtime_data = IndraRuntimeData(
         coordinator=coordinator,
-        history=SessionHistory(
-            hass, api, Store(hass, SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY)
-        ),
+        history=history,
+        history_coordinator=history_coordinator,
     )
 
     # Listen for options updates
