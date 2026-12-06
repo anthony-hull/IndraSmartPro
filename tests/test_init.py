@@ -13,6 +13,7 @@ from .conftest import mock_api
 
 VOLTAGE = "sensor.indra_smart_pro_voltage"
 BOOST = "switch.indra_smart_pro_boost_charging"
+SOLAR = "switch.indra_smart_pro_solar_matching"
 
 
 async def _setup(hass: HomeAssistant, entry) -> None:
@@ -77,6 +78,20 @@ async def test_poll_failure_marks_unavailable_then_recovers(
         await hass.async_block_till_done()
         assert coordinator.last_update_success is True
         assert hass.states.get(VOLTAGE).state == "241"
+
+
+async def test_poll_failure_marks_solar_switch_unavailable(
+    hass: HomeAssistant, config_entry
+) -> None:
+    """The solar switch must not keep showing a stale state when polling fails."""
+    with mock_api() as mocks:
+        await _setup(hass, config_entry)
+        assert hass.states.get(SOLAR).state != STATE_UNAVAILABLE
+
+        mocks["get_devices"].side_effect = IndraApiError("timed out")
+        await config_entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(SOLAR).state == STATE_UNAVAILABLE
 
 
 async def test_token_refresh_timeout_is_update_failed(hass: HomeAssistant, config_entry) -> None:

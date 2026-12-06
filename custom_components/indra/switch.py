@@ -132,5 +132,5 @@ class IndraSolarSwitch(IndraCommandSwitch):
 
     @property
     def available(self) -> bool:
-        """Unavailable when the charger reports no solar status."""
-        return self.device_data.get("solar") is not None
+        """Unavailable when polling fails or the charger reports no solar status."""
+        return super().available and self.device_data.get("solar") is not None
