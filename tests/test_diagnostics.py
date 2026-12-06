@@ -2,6 +2,7 @@
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -10,11 +11,15 @@ from pytest_homeassistant_custom_component.components.diagnostics import (
 )
 
 from custom_components.indra.api import IndraApiError, IndraAuthError
-from custom_components.indra.diagnostics import async_get_config_entry_diagnostics
+from custom_components.indra.diagnostics import (
+    TO_REDACT,
+    async_get_config_entry_diagnostics,
+)
 
 from . import fixtures
 from .conftest import mock_api
 
+SWAGGER = Path(__file__).parent.parent / "docs" / "swagger.json"
 INSTALLATION = "3f1c2a9e-0000-4000-8000-00000000c001"
 
 # Distinctive stand-ins for every kind of private value Indra returns, so a
@@ -34,17 +39,21 @@ SECRET_DEVICE_NAME = "Wilhelmina's charger"
 SECRET_REGISTRATION = "QZ26 LKY"
 SECRET_INSTALLER_NOTE = "Key under the mat at 17 Leaky Lane"
 SECRET_CONNECTION_SERIAL = "MODEM-55AA"
+SECRET_ADDRESS_SECOND_LINE = "Flat 2, Quigley House"
+SECRET_DEVICE_DESCRIPTION = "Wilhelmina's garage"
 
 DEVICE = {
     **fixtures.DEVICES[0],
     "deviceMac": SECRET_MAC,
     "deviceName": SECRET_DEVICE_NAME,
+    "deviceDescription": SECRET_DEVICE_DESCRIPTION,
     "serialNumber": SECRET_SERIAL,
     "accountUId": SECRET_ACCOUNT_ID,
     "location": {
         "locationUID": INSTALLATION,
         "country": "UK",
-        "address1": SECRET_ADDRESS,
+        "address01": SECRET_ADDRESS,
+        "address02": SECRET_ADDRESS_SECOND_LINE,
         "city": SECRET_CITY,
         "postCode": SECRET_POSTCODE,
         "latitude": SECRET_LATITUDE,
@@ -84,6 +93,7 @@ SECRETS = [
     str(SECRET_LATITUDE), str(SECRET_LONGITUDE), SECRET_ACCOUNT_ID,
     SECRET_DISPLAY_ID, SECRET_FIRST_NAME, SECRET_LAST_NAME, SECRET_DEVICE_NAME,
     SECRET_REGISTRATION, SECRET_INSTALLER_NOTE, SECRET_CONNECTION_SERIAL,
+    SECRET_ADDRESS_SECOND_LINE, SECRET_DEVICE_DESCRIPTION,
     fixtures.EMAIL, "00000000-0000-4000-8000-000000000001", "x" * 64,
 ]
 
@@ -186,3 +196,41 @@ async def test_home_assistant_serves_the_diagnostics_download(
         result = await get_diagnostics_for_config_entry(hass, hass_client, config_entry)
 
     assert result["devices"][fixtures.DEVICE_UID]["connection_method"]["connectionMethod"] == "wifi"
+
+
+# Every swagger property that holds an address, a contact detail, a login
+# secret or a name a person chose. TO_REDACT matches keys exactly, so each
+# spelling Indra uses must be listed.
+SWAGGER_PRIVATE_KEYS = {
+    "address", "address01", "address02", "address1", "address2", "addressL1",
+    "addressL2", "addresses", "appKey", "deviceDescription", "deviceMac",
+    "deviceName", "displayName", "email", "firstName", "firstname",
+    "installationNotes", "latitude", "locationName", "longitude", "mac",
+    "macAddress", "mobile", "mobileKey", "mobileToken", "mobileUID", "note",
+    "notes", "postCode", "postcode", "surname", "userID", "userUID",
+    "vehicleName", "vrm",
+}
+
+
+def _swagger_property_names() -> set[str]:
+    names: set[str] = set()
+    pending = [json.loads(SWAGGER.read_text())]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            properties = node.get("properties")
+            if isinstance(properties, dict):
+                names.update(properties)
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return names
+
+
+def test_the_private_keys_are_spelled_as_the_swagger_spells_them() -> None:
+    """Control: a misspelt key here would make the next test pass vacuously."""
+    assert SWAGGER_PRIVATE_KEYS - _swagger_property_names() == set()
+
+
+def test_every_private_swagger_key_is_redacted() -> None:
+    assert SWAGGER_PRIVATE_KEYS - TO_REDACT == set()

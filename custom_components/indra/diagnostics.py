@@ -18,16 +18,21 @@ TO_REDACT = frozenset({
     # login
     CONF_EMAIL, CONF_JWT_TOKEN, CONF_MOBILE_KEY,
     "emailAddress", "token", "accessToken", "refreshToken", "mobileKey",
+    "mobileToken", "appKey",
     # hardware identifiers
     "deviceMac", "mac", "macAddress", "serial", "serialNumber",
     "deviceSerial", "deviceSerialNumber",
     # home
-    "address", "address1", "address2", "address3", "addressLine1",
-    "addressLine2", "city", "town", "county", "postCode", "postcode",
-    "latitude", "longitude", "notes", "note",
-    # account and people
+    "address", "addresses", "address01", "address02", "address1", "address2",
+    "address3", "addressL1", "addressL2", "addressLine1", "addressLine2",
+    "locationName", "city", "town", "county", "postCode", "postcode",
+    "latitude", "longitude", "notes", "note", "installationNotes",
+    # account, contact details and people
     "accountId", "accountUId", "accountUid", "displayId", "userId", "userUId",
-    "firstName", "lastName", "fullName", "displayName", "deviceName",
+    "userID", "userUID", "mobileUID", "mobile",
+    "firstName", "firstname", "lastName", "surname", "fullName", "displayName",
+    # names a person gave their charger or car
+    "deviceName", "deviceDescription", "vehicleName",
     # vehicles
     "registration", "registrationNumber", "vrm", "numberPlate",
 })
