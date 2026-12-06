@@ -22,8 +22,8 @@ rules:
     status: todo
     comment: The API client lives in this repo (api.py) rather than in a published, versioned library.
   docs-actions:
-    status: exempt
-    comment: The integration registers no actions yet.
+    status: done
+    comment: README "Actions" documents indra.get_sessions, indra.import_statistics, indra.pause_charging, indra.resume_charging and indra.interrupt_charging, with their fields, an example each and the get_sessions response.
   docs-high-level-description:
     status: done
     comment: README "About the Indra Smart PRO" describes the charger and the brand.
@@ -44,7 +44,7 @@ rules:
     comment: IndraEntity sets _attr_has_entity_name for every entity.
   runtime-data:
     status: done
-    comment: The coordinator and session history are kept in entry.runtime_data (IndraRuntimeData).
+    comment: The coordinator, session history and history coordinator are kept in entry.runtime_data (IndraRuntimeData).
   test-before-configure:
     status: done
     comment: The config flow completes the magic-link login and lists devices before creating the entry.
@@ -58,7 +58,7 @@ rules:
   # Silver
   action-exceptions:
     status: todo
-    comment: A failed switch command reverts the state and logs an error instead of raising HomeAssistantError.
+    comment: Every action raises ServiceValidationError for bad input and HomeAssistantError for API failures; a failed switch command still reverts the state and logs an error instead of raising.
   config-entry-unloading:
     status: done
     comment: async_unload_entry unloads all platforms; runtime data goes with the entry.
@@ -70,7 +70,7 @@ rules:
     comment: README "Configuration" explains the email and magic-link steps.
   entity-unavailable:
     status: done
-    comment: Coordinator entities go unavailable when a poll fails; the solar switch also does when solar status is missing.
+    comment: Coordinator entities go unavailable when a poll fails; the solar switch also does when solar status is missing, and the monthly energy sensors when the history cannot be read.
   integration-owner:
     status: done
     comment: manifest.json lists a codeowner.
@@ -85,15 +85,15 @@ rules:
     comment: An unrenewable token raises ConfigEntryAuthFailed and the reauth step sends a new magic link.
   test-coverage:
     status: todo
-    comment: Measured 2026-12-06 - config_flow.py 83% and coordinator.py 95%; every module must exceed 95%.
+    comment: Measured 2026-12-06 - config_flow.py 83% and coordinator.py 95%; every other module is 97-100% and every module must exceed 95%.
 
   # Gold
   devices:
     status: done
     comment: Each charger is a device with model, manufacturer and firmware version.
   diagnostics:
-    status: todo
-    comment: There is no diagnostics.py.
+    status: done
+    comment: diagnostics.py returns coordinator data plus firmware, connection method, installation and tariff per charger, redacting login secrets, MACs, serials, address lines, coordinates, installer notes, account ids, personal, charger and vehicle names and vehicle registrations; tests/test_diagnostics.py searches the output for planted values and holds the redaction list to every private key spelling in docs/swagger.json.
   discovery:
     status: exempt
     comment: Chargers are reached through an Indra cloud account; the account cannot be discovered on the network.
@@ -135,10 +135,10 @@ rules:
     comment: No entity is disabled by default; noisy diagnostics such as grid frequency are candidates.
   entity-translations:
     status: todo
-    comment: Entity names are hard-coded in Python; strings.json has names but no entity sets translation_key.
+    comment: Only the two monthly energy sensors set translation_key; every other entity name is hard-coded in Python.
   exception-translations:
     status: todo
-    comment: Exceptions raised to the user carry English text, not translation keys.
+    comment: Every action error carries a translation key with a message in strings.json; setup and poll failures (ConfigEntryNotReady, ConfigEntryAuthFailed, UpdateFailed) still carry English text.
   icon-translations:
     status: todo
     comment: Icons are set in Python; there is no icons.json.
