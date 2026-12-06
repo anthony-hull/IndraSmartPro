@@ -23,6 +23,16 @@ class Api:
 
     def lock(self, uid):
         return self._command("PUT", f"{API_URL}/lock/{uid}", "lock", (200,))
+
+    def _get_json(self, path, name):
+        return self._request("GET", f"{API_URL}{path}", name)
+
+    def get_report(self, year):
+        """/api/reports/daily is not a call: docstrings are ignored."""
+        return self._get_json(f"/api/reports/monthly/{year}/{_m(1)}", "monthly")
+
+    def get_suppliers(self):
+        return self._get_json("/api/suppliers", "suppliers")
 '''
 
 SWAGGER = {
@@ -33,6 +43,8 @@ SWAGGER = {
         "/lock/{deviceUid}": {"put": {}},
         "/api/reports/daily/{year}/{month}/{day}": {"get": {"summary": "Daily"}},
         "/api/schedules/{id}": {"delete": {}, "put": {}},
+        "/api/reports/monthly/{year}/{month}": {"get": {}},
+        "/api/suppliers": {"get": {}},
     }
 }
 
@@ -43,6 +55,8 @@ def test_implemented_endpoints_pairs_each_method_with_its_url():
         ("POST", "/api/command/boost/start/{}"): "start_boost",
         ("GET", "/api/user/check/{}/{}/1"): "request_magic_link",
         ("PUT", "/lock/{}"): "lock",
+        ("GET", "/api/reports/monthly/{}/{}"): "get_report",
+        ("GET", "/api/suppliers"): "get_suppliers",
     }
 
 
@@ -68,7 +82,7 @@ def test_markdown_lists_counts_and_every_gap():
     rows = cov.build_rows(SWAGGER, cov.implemented_endpoints(API_SOURCE))
     text = cov.render_markdown(rows, [])
 
-    assert "4 of 7" in text
+    assert "6 of 9" in text
     assert "| GET | `/api/reports/daily/{year}/{month}/{day}` | Daily | no |" in text
     assert "| GET | `/api/devices` | List | yes (`get_devices`) |" in text
 

@@ -7,7 +7,8 @@ Usage (from the repository root):
 
 The client side is read from ``custom_components/indra/api.py`` with ``ast``:
 inside each method, every ``f"{API_URL}/path..."`` literal is paired with the
-HTTP verb string used in the same method. No network access is needed; the
+HTTP verb string used in the same method, and the first argument of every
+``self._get_json(path, ...)`` call is a GET of that path. No network access is needed; the
 swagger is the copy in ``docs/swagger.json`` (refresh it from
 https://api.indra.co.uk/swagger/v1/swagger.json).
 """
@@ -46,8 +47,26 @@ def _normalise(path: str) -> str:
     return re.sub(r"\{[^}]*\}", PARAMETER, path)
 
 
+GET_JSON_HELPER = "_get_json"
+
+
+def _literal_path(node: ast.expr) -> str | None:
+    """A string or f-string as a path, with each ``{expression}`` as ``{}``."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            part.value if isinstance(part, ast.Constant) else PARAMETER
+            for part in node.values
+        )
+    return None
+
+
 def _url_path(node: ast.JoinedStr) -> str | None:
-    """The path of an ``f"{API_URL}/..."`` literal, with holes as ``{}``."""
+    """The path of an ``f"{API_URL}/..."`` literal, with holes as ``{}``.
+
+    ``f"{API_URL}{path}"`` (a helper forwarding its argument) is not a path.
+    """
     first, *rest = node.values
     is_api_url = (
         isinstance(first, ast.FormattedValue)
@@ -56,9 +75,23 @@ def _url_path(node: ast.JoinedStr) -> str | None:
     )
     if not is_api_url:
         return None
-    return "".join(
-        part.value if isinstance(part, ast.Constant) else PARAMETER for part in rest
-    )
+    path = _literal_path(ast.JoinedStr(values=rest))
+    return path if path.startswith("/") else None
+
+
+def _get_json_paths(nodes: list[ast.AST]) -> list[str]:
+    """Paths passed as the first argument to ``self._get_json``."""
+    paths = []
+    for node in nodes:
+        is_helper_call = (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == GET_JSON_HELPER
+            and node.args
+        )
+        if is_helper_call and (path := _literal_path(node.args[0])):
+            paths.append(path)
+    return paths
 
 
 def implemented_endpoints(api_source: str) -> dict[tuple[str, str], str]:
@@ -74,6 +107,8 @@ def implemented_endpoints(api_source: str) -> dict[tuple[str, str], str]:
         ]
         for verb, path in zip(verbs, paths):
             found[(verb, path)] = function.name
+        for path in _get_json_paths(nodes):
+            found[("GET", path)] = function.name
     return found
 
 
