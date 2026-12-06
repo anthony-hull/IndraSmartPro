@@ -10,8 +10,11 @@ power was drawn instead. It is never spread evenly over the session's
 duration: a car can stay plugged in for months (one real session lasted
 5308 hours) while charging for an hour or two.
 
-The cumulative sum continues from the last row before the import window,
-so importing the same range again writes identical rows.
+An import covers the hours from its start date on, whichever session the
+energy came from, and rewrites every row in that window. The cumulative
+sum continues from the last row before the window, so importing again,
+from the same or a later start date, writes the same rows a full import
+would.
 """
 
 from __future__ import annotations
@@ -62,7 +65,10 @@ EARLIEST_START_DATE = date(2024, 1, 1)
 MAX_IMPORT_MONTHS = 36
 MONTHS_PER_YEAR = 12
 
-HOUR = timedelta(hours=1)
+# How long before the import window a session may have started and still
+# draw power inside it. No session's telemetry has been seen with data yet,
+# so this is a judgement: a car left plugged in across a month boundary.
+SESSION_LOOKBACK = timedelta(days=31)
 # Where to search from for the last row before the import window.
 STATISTICS_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -168,22 +174,37 @@ def _window_start(start_date: date) -> datetime:
     return _floor_to_hour(dt_util.start_of_local_day(start_date))
 
 
-async def _async_sum_before(
-    hass: HomeAssistant, statistic_id: str, moment: datetime
-) -> float:
-    """The cumulative sum of the last row starting before ``moment``, or 0."""
+async def _async_hourly_sums(
+    hass: HomeAssistant, statistic_id: str, start: datetime, end: datetime | None
+) -> list[dict[str, Any]]:
+    """Stored hourly rows (start and sum) from ``start`` up to ``end``."""
     result = await get_instance(hass).async_add_executor_job(
         statistics_during_period,
         hass,
-        STATISTICS_EPOCH,
-        moment,
+        start,
+        end,
         {statistic_id},
         "hour",
         None,
         {"sum"},
     )
-    rows = result.get(statistic_id)
+    return result.get(statistic_id, [])
+
+
+async def _async_sum_before(
+    hass: HomeAssistant, statistic_id: str, moment: datetime
+) -> float:
+    """The cumulative sum of the last row starting before ``moment``, or 0."""
+    rows = await _async_hourly_sums(hass, statistic_id, STATISTICS_EPOCH, moment)
     return (rows[-1].get("sum") or 0.0) if rows else 0.0
+
+
+async def _async_stored_hours(
+    hass: HomeAssistant, statistic_id: str, window_start: datetime
+) -> list[datetime]:
+    """Hours in the window that already have a row from an earlier import."""
+    rows = await _async_hourly_sums(hass, statistic_id, window_start, None)
+    return [datetime.fromtimestamp(row["start"], UTC) for row in rows]
 
 
 async def _async_energy_by_device(
@@ -192,7 +213,7 @@ async def _async_energy_by_device(
     sessions: Iterable[ChargingSession],
     window_start: datetime,
 ) -> dict[str, dict[datetime, float]]:
-    """Hourly energy per charger for the finished sessions in ``sessions``."""
+    """Hourly energy per charger drawn from ``window_start`` on."""
     energy: dict[str, dict[datetime, float]] = defaultdict(lambda: defaultdict(float))
     for session in sessions:
         if session.end is None or session.device_uid is None:
@@ -201,35 +222,52 @@ async def _async_energy_by_device(
             api.get_transaction_telemetry, session.id
         )
         for hour, kwh in hourly_energy(session, samples).items():
-            # Rows before the window are what the sum continues from.
-            energy[session.device_uid][max(hour, window_start)] += kwh
+            # Energy drawn earlier belongs to the sum the window continues from.
+            if hour >= window_start:
+                energy[session.device_uid][hour] += kwh
     return energy
+
+
+async def _async_write_device_rows(
+    hass: HomeAssistant,
+    device_uid: str,
+    energy_by_hour: dict[datetime, float],
+    window_start: datetime,
+) -> None:
+    """Replace one charger's rows in the window with freshly computed ones."""
+    metadata = statistic_metadata(device_uid)
+    statistic_id = metadata["statistic_id"]
+    # Rewrite hours an earlier import filled but that now have no energy
+    # (e.g. telemetry arrived since), so they stop showing it.
+    for hour in await _async_stored_hours(hass, statistic_id, window_start):
+        energy_by_hour.setdefault(hour, 0.0)
+    starting_sum = await _async_sum_before(hass, statistic_id, window_start)
+    rows = cumulative_rows(energy_by_hour, starting_sum)
+    async_add_external_statistics(hass, metadata, rows)
+    _LOGGER.debug("Imported %d hourly charging-energy rows", len(rows))
 
 
 async def async_import_statistics(
     hass: HomeAssistant, entry: IndraConfigEntry, start_date: date
 ) -> None:
-    """Import the entry's finished sessions from ``start_date`` to today.
+    """Import the energy the entry's finished sessions drew from ``start_date`` on.
+
+    Sessions that started up to SESSION_LOOKBACK earlier are read too, since
+    their telemetry can put energy inside the window.
 
     Raises IndraApiError for API failures, and one of MALFORMED_RESPONSE_ERRORS
     for a response that could not be read.
     """
     runtime = entry.runtime_data
     sessions = await runtime.history.async_get_sessions(
-        start_date, dt_util.now().date()
+        start_date - SESSION_LOOKBACK, dt_util.now().date()
     )
     window_start = _window_start(start_date)
     energy = await _async_energy_by_device(
         hass, runtime.coordinator.api, sessions, window_start
     )
     for device_uid, energy_by_hour in energy.items():
-        metadata = statistic_metadata(device_uid)
-        starting_sum = await _async_sum_before(
-            hass, metadata["statistic_id"], window_start
-        )
-        rows = cumulative_rows(energy_by_hour, starting_sum)
-        async_add_external_statistics(hass, metadata, rows)
-        _LOGGER.debug("Imported %d hourly charging-energy rows", len(rows))
+        await _async_write_device_rows(hass, device_uid, energy_by_hour, window_start)
 
 
 def _validation_error(key: str) -> ServiceValidationError:

@@ -332,18 +332,99 @@ async def test_telemetry_weights_the_imported_hours(london, config_entry) -> Non
     ]
 
 
-async def test_telemetry_before_the_window_counts_in_its_first_hour(
+def _hours_and_sums(rows: list[dict]) -> list[tuple[datetime, float]]:
+    return [
+        (datetime.fromtimestamp(row["start"], UTC), pytest.approx(row["sum"]))
+        for row in rows
+    ]
+
+
+async def _full_then_from(
+    hass: HomeAssistant, entry: MockConfigEntry, api: FakeHistoryApi, start: str
+) -> tuple[list[dict], list[dict]]:
+    """Rows after a default import, then after re-importing from ``start``."""
+    with mock_api(**api.overrides()):
+        await _setup(hass, entry)
+        await _import(hass)
+        full = await _rows(hass)
+        await _import(hass, start_date=start)
+        return full, await _rows(hass)
+
+
+async def test_a_later_start_keeps_energy_an_earlier_session_drew_inside_the_window(
     london, config_entry
 ) -> None:
-    """Rows before the window are where the sum continues from; never write there."""
+    """A session started before the window still owns the hours it drew inside it."""
+    records = [
+        _record(_uid(1), "2026-11-30T23:30:00Z", "2026-12-01T02:00:00Z", kwh=4),
+        _record(_uid(2), "2026-12-01T20:00:00Z", "2026-12-01T22:00:00Z", kwh=5),
+    ]
+    telemetry = {
+        _uid(1): [
+            {"time": "2026-11-30T23:45:00Z", "powerKw": 2},
+            {"time": "2026-12-01T00:30:00Z", "powerKw": 2},
+        ]
+    }
+
+    full, partial = await _full_then_from(
+        london, config_entry, FakeHistoryApi(records, telemetry), "2026-12-01"
+    )
+
+    assert _hours_and_sums(partial) == _hours_and_sums(full)
+
+
+async def test_a_later_start_matches_a_full_import_when_telemetry_reaches_back(
+    london, config_entry
+) -> None:
+    """Energy drawn before the window was counted before it; never count it twice."""
     records = [_record(_uid(1), "2026-12-01T00:10:00Z", "2026-12-01T02:00:00Z", kwh=4)]
-    telemetry = {_uid(1): [{"time": "2026-11-30T23:30:00Z", "powerKw": 2}]}
+    telemetry = {
+        _uid(1): [
+            {"time": "2026-11-30T23:30:00Z", "powerKw": 2},
+            {"time": "2026-12-01T00:30:00Z", "powerKw": 2},
+        ]
+    }
+
+    full, partial = await _full_then_from(
+        london, config_entry, FakeHistoryApi(records, telemetry), "2026-12-01"
+    )
+
+    assert _hours_and_sums(partial) == _hours_and_sums(full)
+
+
+async def test_an_import_writes_nothing_before_its_window(london, config_entry) -> None:
+    """Only the share drawn from the first day on is imported."""
+    records = [_record(_uid(1), "2026-12-01T00:10:00Z", "2026-12-01T02:00:00Z", kwh=4)]
+    telemetry = {
+        _uid(1): [
+            {"time": "2026-11-30T23:30:00Z", "powerKw": 2},
+            {"time": "2026-12-01T00:30:00Z", "powerKw": 2},
+        ]
+    }
     with mock_api(**FakeHistoryApi(records, telemetry).overrides()):
         await _setup(london, config_entry)
         await _import(london, start_date="2026-12-01")
 
-    assert [(row["start"], row["sum"]) for row in await _rows(london)] == [
-        (datetime(2026, 12, 1, 0, tzinfo=UTC).timestamp(), 4)
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 12, 1, 0, tzinfo=UTC), pytest.approx(2))
+    ]
+
+
+async def test_hours_that_lost_their_energy_are_rewritten_on_reimport(
+    london, config_entry
+) -> None:
+    """Telemetry that arrives later moves energy out of the start hour."""
+    records = [_record(_uid(1), "2026-12-01T18:05:00Z", "2026-12-02T06:00:00Z", kwh=6)]
+    api = FakeHistoryApi(records)
+    with mock_api(**api.overrides()):
+        await _setup(london, config_entry)
+        await _import(london)
+        api.telemetry = {_uid(1): [{"time": "2026-12-02T00:30:00Z", "powerKw": 3}]}
+        await _import(london)
+
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 12, 1, 18, tzinfo=UTC), pytest.approx(0)),
+        (datetime(2026, 12, 2, 0, tzinfo=UTC), pytest.approx(6)),
     ]
 
 
@@ -358,7 +439,9 @@ async def test_the_default_start_reads_the_index_back_to_the_earliest_month(
         await _import(london)
 
     months = [call.args for call in mocks["get_transaction_index"].call_args_list]
-    assert (months[0], months[-1]) == ((2023, 12), (2026, 12))
+    # 2024-01-01 is the floor; sessions from the month before it may still
+    # have drawn power inside the window.
+    assert (months[0], months[-1]) == ((2023, 11), (2026, 12))
     assert await _rows(london) == []
 
 
