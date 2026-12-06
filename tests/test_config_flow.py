@@ -102,7 +102,7 @@ async def test_refused_refresh_while_running_starts_reauth(
         config_entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
-        coordinator = hass.data[DOMAIN][config_entry.entry_id]
+        coordinator = config_entry.runtime_data.coordinator
 
         mocks["get_devices"].side_effect = IndraAuthError("expired")
         mocks["refresh_token"].return_value = False

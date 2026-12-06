@@ -9,7 +9,6 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     EntityCategory,
     UnitOfElectricCurrent,
@@ -25,6 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import IndraDataUpdateCoordinator
+from .data import IndraConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,11 +58,11 @@ STATUS_SENSOR_DESCRIPTIONS = [
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: IndraConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Indra sensors from a config entry."""
-    coordinator: IndraDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data.coordinator
 
     entities = []
     for device_uid, device_data in coordinator.data.get("devices", {}).items():
