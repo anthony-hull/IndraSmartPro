@@ -5,12 +5,15 @@ import logging
 from homeassistant.const import CONF_EMAIL, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import ConfigType
 
 from .api import IndraApi, IndraApiError
-from .const import CONF_JWT_TOKEN, CONF_MOBILE_KEY
+from .const import CONF_JWT_TOKEN, CONF_MOBILE_KEY, DOMAIN
 from .coordinator import IndraDataUpdateCoordinator
 from .data import IndraConfigEntry, IndraRuntimeData
+from .services import async_setup_services
 from .sessions import (
     STORAGE_KEY as SESSIONS_STORAGE_KEY,
     STORAGE_VERSION as SESSIONS_STORAGE_VERSION,
@@ -20,6 +23,15 @@ from .sessions import (
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH, Platform.BINARY_SENSOR]
+
+# Set up from the UI only; there is no YAML configuration.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the integration's actions, once, for all config entries."""
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> bool:
