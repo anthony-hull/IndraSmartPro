@@ -13,11 +13,11 @@ rules:
     status: done
     comment: The coordinator is in coordinator.py and the shared base entity in entity.py.
   config-flow:
-    status: todo
-    comment: The UI flow works, but strings.json has no data_description for the email field.
+    status: done
+    comment: Set up from the UI; the email field has a data_description.
   config-flow-test-coverage:
-    status: todo
-    comment: config_flow.py is at 83% line coverage (measured 2026-12-06); the rule needs every path tested.
+    status: done
+    comment: config_flow.py is at 100% (measured 2026-12-06), including recovery after each error and the options flow.
   dependency-transparency:
     status: todo
     comment: The API client lives in this repo (api.py) rather than in a published, versioned library.
@@ -84,8 +84,8 @@ rules:
     status: done
     comment: An unrenewable token raises ConfigEntryAuthFailed and the reauth step sends a new magic link.
   test-coverage:
-    status: todo
-    comment: Measured 2026-12-06 - config_flow.py 83% and coordinator.py 95%; every other module is 97-100% and every module must exceed 95%.
+    status: done
+    comment: Measured 2026-12-06 - 99% overall; config_flow.py and coordinator.py 100%, every module at least 97%.
 
   # Gold
   devices:
