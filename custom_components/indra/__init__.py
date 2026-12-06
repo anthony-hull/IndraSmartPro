@@ -5,11 +5,17 @@ import logging
 from homeassistant.const import CONF_EMAIL, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers.storage import Store
 
 from .api import IndraApi, IndraApiError
 from .const import CONF_JWT_TOKEN, CONF_MOBILE_KEY
 from .coordinator import IndraDataUpdateCoordinator
 from .data import IndraConfigEntry, IndraRuntimeData
+from .sessions import (
+    STORAGE_KEY as SESSIONS_STORAGE_KEY,
+    STORAGE_VERSION as SESSIONS_STORAGE_VERSION,
+    SessionHistory,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,7 +63,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
 
-    entry.runtime_data = IndraRuntimeData(coordinator=coordinator)
+    entry.runtime_data = IndraRuntimeData(
+        coordinator=coordinator,
+        history=SessionHistory(
+            hass, api, Store(hass, SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY)
+        ),
+    )
 
     # Listen for options updates
     entry.async_on_unload(entry.add_update_listener(async_options_updated))

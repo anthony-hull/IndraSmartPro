@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from homeassistant.config_entries import ConfigEntry
 
 from .coordinator import IndraDataUpdateCoordinator
+from .sessions import SessionHistory
 
 
 @dataclass
@@ -12,6 +13,7 @@ class IndraRuntimeData:
     """Objects that live as long as a loaded config entry."""
 
     coordinator: IndraDataUpdateCoordinator
+    history: SessionHistory
 
 
 type IndraConfigEntry = ConfigEntry[IndraRuntimeData]
