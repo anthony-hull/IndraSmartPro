@@ -249,6 +249,18 @@ async def test_a_malformed_record_is_reported_as_a_home_assistant_error(
     assert err.value.translation_key == "history_malformed"
 
 
+async def test_an_index_that_is_not_a_list_is_reported_as_malformed(
+    london, config_entry
+) -> None:
+    """Valid JSON of the wrong shape fails as a TypeError deep in the reader."""
+    with mock_api(get_transaction_index={"return_value": 5}):
+        await _load(london, config_entry)
+        with pytest.raises(HomeAssistantError) as err:
+            await _get_sessions(london, start_date=FEB_1, end_date=FEB_28)
+
+    assert err.value.translation_key == "history_malformed"
+
+
 async def test_a_rejected_login_asks_the_user_to_log_in_again(london, loaded) -> None:
     with (
         _history_raises(loaded, IndraAuthError("expired")),

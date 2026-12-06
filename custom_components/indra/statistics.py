@@ -42,6 +42,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import IndraApi, IndraApiError
 from .const import DOMAIN
+from .coordinator import MALFORMED_RESPONSE_ERRORS
 from .data import IndraConfigEntry
 from .entry_lookup import loaded_indra_entry
 from .sessions import ChargingSession
@@ -210,7 +211,8 @@ async def async_import_statistics(
 ) -> None:
     """Import the entry's finished sessions from ``start_date`` to today.
 
-    Raises IndraApiError for API failures and ValueError for malformed records.
+    Raises IndraApiError for API failures, and one of MALFORMED_RESPONSE_ERRORS
+    for a response that could not be read.
     """
     runtime = entry.runtime_data
     sessions = await runtime.history.async_get_sessions(
@@ -248,7 +250,7 @@ async def _async_handle_import(call: ServiceCall) -> None:
         raise HomeAssistantError(
             translation_domain=DOMAIN, translation_key="statistics_api_error"
         ) from err
-    except ValueError as err:
+    except MALFORMED_RESPONSE_ERRORS as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="statistics_malformed_response",

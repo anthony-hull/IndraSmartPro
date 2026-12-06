@@ -22,6 +22,7 @@ from homeassistant.helpers import config_validation as cv
 
 from .api import IndraApiError, IndraAuthError
 from .const import DOMAIN
+from .coordinator import MALFORMED_RESPONSE_ERRORS
 from .data import IndraConfigEntry
 from .entry_lookup import loaded_indra_entry
 from .history_coordinator import EnergySummary
@@ -99,7 +100,7 @@ async def _async_fetch_sessions(
         raise HomeAssistantError(
             translation_domain=DOMAIN, translation_key="history_unavailable"
         ) from err
-    except ValueError as err:
+    except MALFORMED_RESPONSE_ERRORS as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN, translation_key="history_malformed"
         ) from err

@@ -405,6 +405,19 @@ async def test_a_malformed_session_is_reported_as_an_error(london, config_entry)
     assert err.value.translation_key == "statistics_malformed_response"
 
 
+async def test_an_index_that_is_not_a_list_is_reported_as_malformed(
+    london, config_entry
+) -> None:
+    overrides = FakeHistoryApi([]).overrides()
+    overrides["get_transaction_index"] = {"return_value": 5}
+    with mock_api(**overrides):
+        await _setup(london, config_entry)
+        with pytest.raises(HomeAssistantError) as err:
+            await _import(london)
+
+    assert err.value.translation_key == "statistics_malformed_response"
+
+
 async def test_sessions_without_a_device_are_not_imported(london, config_entry) -> None:
     orphan = _record(_uid(1), "2026-12-01T20:00:00Z", "2026-12-02T06:00:00Z")
     orphan["deviceUId"] = None
