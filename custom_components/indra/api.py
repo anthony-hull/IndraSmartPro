@@ -428,3 +428,170 @@ class IndraApi:
     def get_rightcharge_integration(self) -> dict[str, Any] | None:
         """Whether the Rightcharge integration is active: ``{active}``."""
         return self._get_json("/api/v1/integration/rightcharge", "rightcharge")
+
+    # -- account, device and integration details (read-only) --------------------
+
+    def get_accounts(self) -> list[dict[str, Any]]:
+        """Accounts the login can see, with their locations."""
+        return self._get_json("/api/accounts", "accounts") or []
+
+    def get_permissions(self) -> list[str]:
+        """Permission names granted to the current token."""
+        return self._get_json("/api/authorize/permissions", "permissions") or []
+
+    def get_connection_method(self, device_uid: str) -> dict[str, Any] | None:
+        """How a charger reaches Indra: ``{connectionMethod}``."""
+        return self._get_json(
+            f"/api/devices/{_uid(device_uid)}/connection-method", "connection_method"
+        )
+
+    def get_mobiles(self) -> list[dict[str, Any]]:
+        """Phones registered on the account for notifications."""
+        return self._get_json("/api/mobile", "mobiles") or []
+
+    def get_notification_settings(self) -> dict[str, Any] | None:
+        """Which notifications the account has turned on."""
+        return self._get_json("/api/notification/settings", "notification_settings")
+
+    def get_available_notification_settings(self) -> list[dict[str, Any]]:
+        """Every notification the account could turn on."""
+        result = self._get_json(
+            "/api/notification/availablesettings", "available_notification_settings"
+        )
+        return result or []
+
+    def get_notification_schedule(self) -> dict[str, Any] | None:
+        """The quiet hours set for notifications."""
+        return self._get_json(
+            "/api/notification/settings/schedule", "notification_schedule"
+        )
+
+    def get_vehicles(self) -> list[dict[str, Any]]:
+        """Vehicles on the account."""
+        return self._get_json("/api/vehicles", "vehicles") or []
+
+    def get_account_integrations(self, account_id: str) -> dict[str, Any] | None:
+        """First page of an account's third-party integrations."""
+        return self._get_json(
+            f"/api/v1/accounts/{_uid(account_id)}/integrations", "account_integrations"
+        )
+
+    def get_account_integration(
+        self, account_id: str, integration_id: str
+    ) -> dict[str, Any] | None:
+        """One of an account's third-party integrations."""
+        return self._get_json(
+            f"/api/v1/accounts/{_uid(account_id)}/integrations/{_uid(integration_id)}",
+            "account_integration",
+        )
+
+    def get_rewards(self, account_id: str) -> dict[str, Any] | None:
+        """Rewards available to an account."""
+        return self._get_json(f"/api/v1/accounts/{_uid(account_id)}/rewards", "rewards")
+
+    def get_reward_activity(self, account_id: str) -> dict[str, Any] | None:
+        """First page of an account's reward activity."""
+        return self._get_json(
+            f"/api/v1/accounts/{_uid(account_id)}/rewards/activity", "reward_activity"
+        )
+
+    def get_apps(self) -> dict[str, Any] | None:
+        """Indra apps and their versions."""
+        return self._get_json("/api/v1/apps", "apps")
+
+    def get_device_schedules(self, device_uid: str) -> dict[str, Any] | None:
+        """A charger's schedules, from the v1 endpoint."""
+        return self._get_json(
+            f"/api/v1/devices/{_uid(device_uid)}/schedules", "device_schedules"
+        )
+
+    def get_feed(self) -> dict[str, Any] | None:
+        """News items Indra shows in its app."""
+        return self._get_json("/api/v1/feed", "feed")
+
+    def get_firmware(self, device_uid: str) -> dict[str, Any] | None:
+        """Installed and latest firmware for a charger."""
+        return self._get_json(f"/api/v1/devices/{_uid(device_uid)}/firmware", "firmware")
+
+    def get_installation(self, installation_uid: str) -> dict[str, Any] | None:
+        """An installation's state, settings and installer notes."""
+        return self._get_json(
+            f"/api/v1/installations/{_uid(installation_uid)}", "installation"
+        )
+
+    def get_installation_options(self, installation_uid: str) -> list[dict[str, Any]]:
+        """Settings an installer can choose for an installation."""
+        result = self._get_json(
+            f"/api/v1/installations/{_uid(installation_uid)}/options",
+            "installation_options",
+        )
+        return result or []
+
+    def get_v2h_active_schedule(self, device_uid: str) -> dict[str, Any] | None:
+        """The vehicle-to-home trial schedule active on a charger."""
+        return self._get_json(
+            f"/api/trials/v2h/devices/{_uid(device_uid)}/schedules/active",
+            "v2h_active_schedule",
+        )
+
+    def get_v2h_schedule_presets(self) -> list[dict[str, Any]]:
+        """Preset schedules offered in the vehicle-to-home trial."""
+        result = self._get_json("/api/trials/v2h/schedules/presets", "v2h_presets")
+        return result or []
+
+    def get_mina_integration(self) -> dict[str, Any] | None:
+        """Whether the Mina integration is active."""
+        return self._get_json("/api/v1/integration/mina", "mina")
+
+    def get_mina_device(self) -> dict[str, Any] | None:
+        """The charger confirmed for the Mina integration."""
+        return self._get_json("/api/v1/integration/mina/device", "mina_device")
+
+    def get_paua_integration(self) -> dict[str, Any] | None:
+        """Whether the Paua integration is active."""
+        return self._get_json("/api/v1/integration/paua", "paua")
+
+    def get_paua_device(self) -> dict[str, Any] | None:
+        """The charger confirmed for the Paua integration."""
+        return self._get_json("/api/v1/integration/paua/device", "paua_device")
+
+    def get_rightcharge_device(self) -> dict[str, Any] | None:
+        """The charger confirmed for the Rightcharge integration."""
+        return self._get_json(
+            "/api/v1/integration/rightcharge/device", "rightcharge_device"
+        )
+
+    def get_tmc_integration(self) -> dict[str, Any] | None:
+        """Whether the TMC integration is active."""
+        return self._get_json("/api/v1/integration/tmc", "tmc")
+
+    def get_tmc_device(self) -> dict[str, Any] | None:
+        """The charger confirmed for the TMC integration."""
+        return self._get_json("/api/v1/integration/tmc/device", "tmc_device")
+
+    def get_device_telemetry_range(
+        self, device_uid: str, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """A charger's telemetry samples between two aware datetimes."""
+        start_text, end_text = self._utc_path_time(start), self._utc_path_time(end)
+        if start > end:
+            raise ValueError("start must not be after end")
+        result = self._get_json(
+            f"/api/telemetry/devices/{_uid(device_uid)}/{start_text}/{end_text}",
+            "device_telemetry_range",
+        )
+        return result or []
+
+    _UTC_PATH_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+    @classmethod
+    def _utc_path_time(cls, moment: datetime) -> str:
+        """An aware datetime as ``2026-07-01T00:00:00Z`` for a URL path segment.
+
+        Naive times are refused: Indra stores UTC, and guessing a zone would
+        shift the window by the UTC offset without any error. Fractions of a
+        second are dropped so the segment stays one fixed shape.
+        """
+        if moment.tzinfo is None or moment.utcoffset() is None:
+            raise ValueError("telemetry times must be timezone-aware")
+        return moment.astimezone(timezone.utc).strftime(cls._UTC_PATH_TIME_FORMAT)
