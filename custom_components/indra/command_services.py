@@ -158,11 +158,12 @@ async def _async_call_api(
 ) -> Any:
     """Run a blocking API call, turning its failures into action errors.
 
-    An expired login also starts the reauth flow, as a failed poll would.
-    A ValueError means the API sent an id the client refused to put in a URL.
+    A login Indra still rejects after a token refresh starts the reauth
+    flow, as a failed poll would. A ValueError means the API sent an id the
+    client refused to put in a URL.
     """
     try:
-        return await hass.async_add_executor_job(job)
+        return await _async_run_with_token_refresh(hass, entry, job)
     except IndraAuthError as err:
         entry.async_start_reauth(hass)
         raise HomeAssistantError(
@@ -172,3 +173,18 @@ async def _async_call_api(
         raise HomeAssistantError(
             translation_domain=DOMAIN, translation_key="charging_command_api_error"
         ) from err
+
+
+async def _async_run_with_token_refresh(
+    hass: HomeAssistant, entry: IndraConfigEntry, job: Callable[[], Any]
+) -> Any:
+    """Run ``job``; if Indra rejects the token, renew it once and run it again.
+
+    A rejected request did nothing on the charger, so sending it again is safe.
+    """
+    try:
+        return await hass.async_add_executor_job(job)
+    except IndraAuthError:
+        if not await entry.runtime_data.coordinator.async_refresh_rejected_token():
+            raise
+    return await hass.async_add_executor_job(job)

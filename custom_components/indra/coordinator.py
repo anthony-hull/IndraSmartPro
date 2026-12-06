@@ -87,6 +87,17 @@ class IndraDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data={**self._entry.data, CONF_JWT_TOKEN: self.api.jwt_token},
             )
 
+    async def async_refresh_rejected_token(self) -> bool:
+        """Ask Indra to renew a token it has just rejected, and keep the new one.
+
+        Returns whether Indra issued one. Raises IndraApiError if Indra
+        could not be reached.
+        """
+        refreshed = await self.hass.async_add_executor_job(self.api.refresh_token)
+        if refreshed:
+            self._save_token()
+        return refreshed
+
     async def _refresh_token_if_due(self) -> None:
         """Refresh the token before it expires, and keep the new one."""
         expiry = self.api.token_expiry()
@@ -230,12 +241,11 @@ class IndraDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ) from err
         _LOGGER.warning("Auth error, attempting token refresh")
         try:
-            refreshed = await self.hass.async_add_executor_job(self.api.refresh_token)
+            refreshed = await self.async_refresh_rejected_token()
         except IndraApiError as refresh_err:
             raise UpdateFailed(f"Token refresh failed: {refresh_err}") from refresh_err
         if not refreshed:
             # Indra refused to renew the token: ask the user to log in
             # again rather than failing every poll from now on.
             raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
-        self._save_token()
         return await self._async_update_data(retry=retry + 1)

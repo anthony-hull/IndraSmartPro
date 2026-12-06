@@ -300,3 +300,32 @@ async def test_expired_login_starts_reauth_and_is_a_home_assistant_error(
 
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [flow["context"]["source"] for flow in flows] == ["reauth"]
+
+
+async def test_a_rejected_token_is_refreshed_and_the_command_sent_again(
+    hass: HomeAssistant, config_entry
+) -> None:
+    """A 401 the coordinator would recover from must not make the user log in."""
+    rejected_once = {"side_effect": [IndraAuthError("401"), True]}
+    with _api_mocks(pause_transaction=rejected_once) as mocks:
+        device_id = await _setup(hass, config_entry)
+        await _call(hass, SERVICE_PAUSE_CHARGING, device_id=device_id)
+        await hass.async_block_till_done()
+
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert (mocks["pause_transaction"].call_count, flows) == (2, [])
+
+
+async def test_a_refused_token_refresh_starts_reauth_without_resending(
+    hass: HomeAssistant, config_entry
+) -> None:
+    with _api_mocks(
+        pause_transaction={"side_effect": IndraAuthError("401")},
+        refresh_token={"return_value": False},
+    ) as mocks:
+        device_id = await _setup(hass, config_entry)
+        await _assert_command_error(hass, "charging_command_auth_failed", device_id)
+        await hass.async_block_till_done()
+
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert (mocks["pause_transaction"].call_count, len(flows)) == (1, 1)
