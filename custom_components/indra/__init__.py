@@ -19,6 +19,11 @@ from .coordinator import (
 )
 from .data import IndraConfigEntry, IndraRuntimeData
 from .history_coordinator import IndraHistoryCoordinator
+from .reports import (
+    STORAGE_KEY as REPORTS_STORAGE_KEY,
+    STORAGE_VERSION as REPORTS_STORAGE_VERSION,
+    EnergyReports,
+)
 from .services import async_setup_services
 from .sessions import (
     STORAGE_KEY as SESSIONS_STORAGE_KEY,
@@ -90,6 +95,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
     history = SessionHistory(
         hass, api, Store(hass, SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY)
     )
+    reports = EnergyReports(
+        hass, api, Store(hass, REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY)
+    )
     history_coordinator = IndraHistoryCoordinator(hass, entry, history)
     # The monthly totals are extras, and reading them takes one call per
     # session, so setup does not wait: those sensors stay unavailable until
@@ -102,6 +110,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
         coordinator=coordinator,
         history=history,
         history_coordinator=history_coordinator,
+        reports=reports,
     )
 
     # Listen for options updates
