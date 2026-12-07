@@ -10,6 +10,12 @@ translation key, so an automation or the UI sees the failure instead of a log li
 from a switch command now raises `IndraAuthError` (as session commands already did); the
 switch renews the token once and resends, and starts reauth only if Indra will not renew it.
 
+**A switch command that cannot be sent or is not answered raises `IndraApiError`**
+(`api._command`), not `False`. After a timeout the charger may have carried the command
+out, so reporting it as refused (`switch_command_refused`) could be false; the action
+fails with `switch_command_api_error`, which says to check the charger. Session commands
+(pause, resume, interrupt) do the same in `api._session_command`.
+
 ## 2026-12-12: no deploy script in the repo
 
 The upstream maintainer asked for `scripts/deploy_to_ha.sh` and its test to stay out of the
