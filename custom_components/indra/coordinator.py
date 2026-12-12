@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -39,6 +40,11 @@ MALFORMED_RESPONSE_ERRORS = (ValueError, TypeError, AttributeError, KeyError)
 def storage_key(entry_id: str) -> str:
     """The Store key holding one config entry's session baselines."""
     return f"{LEGACY_STORAGE_KEY}.{entry_id}"
+
+
+def charger_uids(device: dr.DeviceEntry) -> set[str]:
+    """The Indra device uids a device registry entry stands for."""
+    return {uid for domain, uid in device.identifiers if domain == DOMAIN}
 
 
 class IndraDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -175,10 +181,17 @@ class IndraDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except IndraAuthError as err:
             return await self._recover_from_auth_error(err, retry)
         except IndraApiError as err:
-            raise UpdateFailed(f"Error fetching data: {err}") from err
-        except MALFORMED_RESPONSE_ERRORS as err:
             raise UpdateFailed(
-                f"Indra sent a response that could not be read: {type(err).__name__}"
+                translation_domain=DOMAIN,
+                translation_key="poll_api_error",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        except MALFORMED_RESPONSE_ERRORS as err:
+            # Only the type: the message could repeat the response's contents.
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="poll_malformed_response",
+                translation_placeholders={"error_type": type(err).__name__},
             ) from err
 
     async def _fetch_all_devices(self) -> dict[str, Any]:
@@ -209,7 +222,23 @@ class IndraDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Only write to disk when baselines or cable states change
         if baselines_changed:
             await self._save_baselines()
+        self._remove_stale_devices(set(data["devices"]))
         return data
+
+    def _remove_stale_devices(self, current_uids: set[str]) -> None:
+        """Remove the devices of chargers Indra no longer lists on the account.
+
+        An empty list removes nothing: setup requires a charger, so it is
+        likelier a glitch than every charger gone, and removing the devices
+        would delete their entities until the next reload.
+        """
+        if not current_uids:
+            return
+        registry = dr.async_get(self.hass)
+        entry_id = self._entry.entry_id
+        for device in dr.async_entries_for_config_entry(registry, entry_id):
+            if not charger_uids(device) & current_uids:
+                registry.async_update_device(device.id, remove_config_entry_id=entry_id)
 
     async def _fetch_device(
         self, device: dict[str, Any], all_schedules: list[dict[str, Any]]
@@ -297,15 +326,25 @@ class IndraDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # server-side auth problem).
         if retry:
             raise ConfigEntryAuthFailed(
-                f"Authentication failed after refresh: {err}"
+                translation_domain=DOMAIN,
+                translation_key="poll_login_refused_after_refresh",
+                translation_placeholders={"error": str(err)},
             ) from err
         _LOGGER.warning("Auth error, attempting token refresh")
         try:
             refreshed = await self.async_refresh_rejected_token()
         except IndraApiError as refresh_err:
-            raise UpdateFailed(f"Token refresh failed: {refresh_err}") from refresh_err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="token_refresh_failed",
+                translation_placeholders={"error": str(refresh_err)},
+            ) from refresh_err
         if not refreshed:
             # Indra refused to renew the token: ask the user to log in
             # again rather than failing every poll from now on.
-            raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN,
+                translation_key="poll_login_refused",
+                translation_placeholders={"error": str(err)},
+            ) from err
         return await self._async_update_data(retry=retry + 1)

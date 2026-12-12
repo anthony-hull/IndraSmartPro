@@ -5,13 +5,18 @@ import logging
 from homeassistant.const import CONF_EMAIL, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from .api import IndraApi, IndraApiError
 from .const import CONF_JWT_TOKEN, CONF_MOBILE_KEY, DOMAIN
-from .coordinator import STORAGE_VERSION, IndraDataUpdateCoordinator, storage_key
+from .coordinator import (
+    STORAGE_VERSION,
+    IndraDataUpdateCoordinator,
+    charger_uids,
+    storage_key,
+)
 from .data import IndraConfigEntry, IndraRuntimeData
 from .history_coordinator import IndraHistoryCoordinator
 from .services import async_setup_services
@@ -55,14 +60,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
             _LOGGER.info("Token invalid, attempting refresh")
             refreshed = await hass.async_add_executor_job(api.refresh_token)
     except IndraApiError as err:
-        raise ConfigEntryNotReady(f"Indra API not reachable: {err}") from err
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="setup_api_unreachable",
+            translation_placeholders={"error": str(err)},
+        ) from err
 
     if not valid:
         if not refreshed:
             # The token has lapsed and Indra won't renew it. Home Assistant
             # starts the reauth flow, which logs in again by magic link.
             raise ConfigEntryAuthFailed(
-                "Indra login has expired and could not be refreshed"
+                translation_domain=DOMAIN, translation_key="setup_login_expired"
             )
         hass.config_entries.async_update_entry(
             entry,
@@ -107,6 +116,14 @@ async def async_options_updated(hass: HomeAssistant, entry: IndraConfigEntry) ->
     """Handle options update."""
     entry.runtime_data.coordinator.update_interval_from_options()
     _LOGGER.info("Updated scan interval from options")
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: IndraConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """Allow removing a charger's device only once Indra no longer lists it."""
+    current_uids = set(entry.runtime_data.coordinator.data.get("devices", {}))
+    return not charger_uids(device) & current_uids
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> bool:
