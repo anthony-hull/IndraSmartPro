@@ -2,6 +2,61 @@
 
 Decisions that must not be unknowingly regressed. Newest first.
 
+## 2026-12-07: monthly report sensors sit beside the session ones
+
+**Both monthly figures are shown, as separate sensors.** "Energy this/last month" stay
+sums of sessions by local start date (the app's list of charges). "Report energy this/last
+month" are `totals.energyKwh` from `/api/reports/monthly`, which counts energy by delivery
+day (Feb 2026: 411.49 kWh against 357.6 kWh by start date). Neither is "fixed" to the
+other; the report sensors carry `counts_energy_by: delivery_day` so the difference is
+visible in the UI.
+
+- The history coordinator reads both reports on its 30-minute poll. A report failure or a
+  malformed report makes only the two report sensors unavailable (`reports_read`): the
+  session totals were read without error, and the report must not take them down. A
+  session failure still makes all four unavailable. A missing report (404/204) is `None`,
+  shown as unknown.
+- The report is account-wide, so the pair is created on one charger only, not per
+  charger: a copy per charger would invite adding the copies together. It is the charger
+  with the lowest uid, not the first in `/api/devices`, so a change in Indra's order does
+  not create new entities and orphan the old ones' statistics. Adding a charger with a
+  lower uid would still move them; not handled.
+- Not cached: two calls per poll, and the current month changes.
+
+## 2026-12-07: statistics import totals follow `/api/reports/daily`
+
+**Each local day's imported hours add up to that day's daily report.** The session
+attribution (start hour, or per-session telemetry) still decides the shape inside a day;
+`statistics.scale_to_daily_reports` then scales every hour of the day, on every charger,
+by `report / session total`. Why: the daily report keeps history and counts energy on the
+day it was delivered (2026-02-03: 51.51 kWh against the 52.42 kWh session ending that
+morning), so the import's total over a month now agrees with Indra's reports rather than
+with the sessions-by-start-date sensors. The monthly sensors are unchanged; the two
+figures are meant to differ.
+
+- **A day with report energy and no session hours** puts it in the UTC hour holding local
+  noon (`LOCAL_NOON`), on the account's only charger. This is a judgement, not a
+  measurement: the hour it was drawn is unknown, and noon is the middle of the day, not
+  a guess at charging time. With more than one charger the energy is left out, since
+  the report is account-wide and cannot say which charger drew it.
+- **A day the report is missing for** (`None`: 404 or 204) keeps the session
+  attribution. A day reporting 0 kWh scales that day's hours to 0.
+- **Today is never read or scaled.** Its report is still growing and its noon may be in
+  the future; the next import rewrites it.
+- **Reports are cached** in their own Store (`indra_daily_reports`, `reports.py`) for days
+  more than 2 days old, so a re-import over 800+ days fetches two reports. A missing
+  report is cached only once the day is more than 30 days old
+  (`REPORT_MISSING_FINAL_AFTER`): a charger that uploads late can still get its day filed,
+  and a re-import refetches at most about 30 missing days. The 30 is a judgement, not a
+  measurement. Days read before an API failure stay cached. A separate Store from
+  `indra_sessions`, because two writers to one Store would overwrite each other's key.
+- A malformed report raises ValueError (`statistics_malformed_response`) rather than
+  counting as missing, matching how malformed sessions are handled.
+
+Verified by `tests/test_statistics.py` (scaling, missing report, report-only day, both
+2026 London clock changes, later-start idempotency with reports) against fakes; not yet
+measured against the live API.
+
 ## 2026-12-07: stale chargers, translation keys and opt-in sensors
 
 **A poll that returns no chargers removes no devices.** Each poll removes the device of
@@ -79,8 +134,8 @@ works; Unix seconds return 400. About one sample a minute.
 **That telemetry is not kept long.** 2024-08-12, 2025-06-01 and 2026-02-03 each returned
 0 samples while 2026-12-05 returned 1,389. It cannot backfill hourly statistics, which
 is why the import attributes session energy to its start hour (or to per-session
-telemetry when that is not empty). A possible improvement is to rescale each day's hours
-to `/api/reports/daily`, which does keep history; not done.
+telemetry when that is not empty). Each day is now rescaled to `/api/reports/daily`,
+which does keep history (2026-12-07 entry).
 
 ## 2026-12-06: statistics import window and default start date
 
