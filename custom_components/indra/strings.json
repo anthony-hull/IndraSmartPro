@@ -187,7 +187,7 @@
       "fields": {
         "start_date": {
           "name": "Start date",
-          "description": "First day to import. Defaults to 21 October 2013, when Indra was founded, so the whole history is imported."
+          "description": "First day to import. Defaults to the first month the account has charging sessions in, found once by searching forward from October 2013, when Indra was founded."
         },
         "config_entry_id": {
           "name": "Indra account",

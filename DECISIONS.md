@@ -2,6 +2,76 @@
 
 Decisions that must not be unknowingly regressed. Newest first.
 
+## 2026-12-12: bounded statistics import, charger ids in any case, caches removed with the entry
+
+From the upstream maintainer's review of the series (guybw/IndraSmartPro#11, 2026-12-08); item
+numbers are his.
+
+**Item 1: an import without a start date had no upper bound.** It read every month's index,
+every day's report and every session's telemetry from 2013-10-21 in one action call, and wrote
+nothing until the end.
+
+- **The default start is the first month the index lists a session in.**
+  `SessionHistory.async_earliest_session_day` walks the index forward from `INDRA_FOUNDED` once
+  per config entry and saves the month it stops at under `no_sessions_before` in the entry's
+  `indra_sessions.<entry_id>` Store, beside `sessions`. Files written before hold only `sessions`
+  and walk once more. The import starts the day before that month (`INDEX_DATE_MARGIN`: the
+  index's dates can be a day off Home Assistant's). Each import reads the saved month again (one
+  call), so one key serves both cases below.
+- **No sessions yet:** the walk saves the current month, which is read again next time because
+  sessions can still be added to it. Later imports read one month and the lookback before it, not
+  everything from 2013. A walk cut short by an API error saves the month it failed on.
+- **An explicit `start_date` is used as given**, never clamped (as before).
+- **Daily reports are read only for local days a finished session overlapped**, from its local
+  start date to its local end date, within the window and never today. Reports count energy on
+  the day it was delivered (2026-12-07 entry), so a session from 23:00 to 06:00 needs both days.
+  **Trade-off:** report energy on a day no session touched is no longer read or imported. The
+  local-noon rule of 2026-12-07 now applies only to days inside a session's span that have no
+  session hours. Such energy had no session to attribute it to.
+- **The import is written a local month at a time** (`_MonthlyImport`, Home Assistant's zone), so
+  an API error in month N leaves the months before N written and still fails the action. Each
+  charger's running sum is carried in memory between months: the recorder saves in the
+  background, so rows written earlier in the same import cannot be relied on to read back. The
+  sum before a charger's first month is read from the recorder once. Zeroing stored hours is
+  bounded to the month being written, which also keeps it off this import's own rows. A session
+  is read again for the next month through `SESSION_LOOKBACK`, and its hours land in the month
+  they fall in. Index pages are reused within an import (`IndexMemo`), so each month's index is
+  read once despite the lookback and `INDEX_DATE_MARGIN`. Each month rewrites the chargers that
+  have energy or sessions in it, those already written in this import, and the coordinator's
+  chargers; one with no energy and no stored rows in the month gets nothing written.
+- **Each final session's hourly energy is cached** (`session_energy.py`,
+  `indra_session_energy.<entry_id>`): its computed hours, not its raw telemetry, which keeps the
+  file small. Final means `ChargingSession.is_final`, the same rule as the session cache (ended
+  more than `SESSION_FINAL_AFTER`, 1 day, ago). **Trade-off:** telemetry Indra fills in after
+  that is not read, including for sessions whose telemetry was empty and whose energy went to
+  the start hour, which is every session seen so far. The 1 day is a judgement, not a
+  measurement: how late Indra revises a session or fills its telemetry has not been observed.
+  Removing the entry deletes the file.
+
+**Item 2: charger ids were compared case-sensitively in some places.** The devices list and the
+session records can spell a uid in different case; the import then wrote one statistic twice
+(sums going down) and the monthly sensors read 0. Ids are lowercased when building the energy
+map, in `statistics._only_charger` and in `history_coordinator._on_device`. Coordinator data keys
+and device identifiers keep Indra's spelling: entity unique ids are built from them, and changing
+their case would orphan entities.
+
+**Item 4: per-entry caches outlived their entry.** `async_remove_entry` deletes every Store in
+`_CACHES` (`__init__.py`) as well as the session baselines. A new per-entry cache must be added
+there. Setup still deletes the old shared copies of only the two caches that were once shared
+(`_SHARED_CACHES`).
+
+Verified by `tests/test_statistics.py` (default-start walk, resume after an empty or failed
+walk, restart, report days, month-by-month writing with an error in the second month, a session
+across a month boundary, index read once per month, telemetry cache), `tests/test_sessions.py`,
+`tests/test_session_energy.py` and `tests/test_init.py`, against fakes; not measured against
+the live API. Tests that pinned the old call counts or report-only days were changed to match.
+
+## 2026-12-12: no deploy script in the repo
+
+The upstream maintainer asked for `scripts/deploy_to_ha.sh` and its test to stay out of the
+series: Marketplace users install through HACS and would never run it. It is kept outside
+this repo by the developer who uses it.
+
 ## 2026-12-07: fixes from the review of layers 03-07
 
 A cloud review of layers 03-07 raised 8 findings. All 8 were still present at layer 15 (checked by
@@ -186,12 +256,6 @@ switch renews the token once and resends, and starts reauth only if Indra will n
 out, so reporting it as refused (`switch_command_refused`) could be false; the action
 fails with `switch_command_api_error`, which says to check the charger. Session commands
 (pause, resume, interrupt) do the same in `api._session_command`.
-
-## 2026-12-12: no deploy script in the repo
-
-The upstream maintainer asked for `scripts/deploy_to_ha.sh` and its test to stay out of the
-series: Marketplace users install through HACS and would never run it. It is kept outside
-this repo by the developer who uses it.
 
 ## 2026-12-07: setup does not wait for the history; per-charger calls run together
 
