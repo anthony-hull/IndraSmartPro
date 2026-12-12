@@ -772,10 +772,19 @@ async def test_a_day_without_a_report_keeps_its_session_hours(london, config_ent
 async def _noon_rows(
     hass: HomeAssistant, entry: MockConfigEntry, day: date, kwh: float
 ) -> list[tuple[datetime, float]]:
-    """Rows on the account's only charger after importing a report-only day."""
-    with mock_api(**FakeHistoryApi([], daily_kwh={day: kwh}).overrides()):
+    """Rows on the account's only charger for a reported day with no session hours.
+
+    A session on another charger runs into ``day`` from the evening before,
+    so the day's report is read, but puts its energy in its start hour.
+    """
+    evening_before = datetime.combine(day, datetime.min.time(), UTC) - timedelta(hours=2)
+    session = _record(
+        _uid(1), evening_before.isoformat(), (evening_before + timedelta(hours=7)).isoformat()
+    )
+    api = FakeHistoryApi([session], daily_kwh={day: kwh})
+    with mock_api(**api.overrides()):
         await _setup(hass, entry)
-        await _import(hass, start_date=day.isoformat())
+        await _import(hass, start_date=(day - timedelta(days=1)).isoformat())
     return _hours_and_sums(await _rows(hass, statistic_id_for(fixtures.DEVICE_UID)))
 
 
@@ -792,7 +801,8 @@ async def test_report_only_days_join_a_charger_whose_id_indra_spells_in_another_
     london, config_entry
 ) -> None:
     """Sessions say the uid in capitals while the devices list says it in lowercase."""
-    record = _record("s1", "2026-07-14T20:00:00Z", "2026-07-14T21:00:00Z", kwh=4.0)
+    # The session runs into the 15th, so that day's report is read.
+    record = _record("s1", "2026-07-14T20:00:00Z", "2026-07-15T05:00:00Z", kwh=4.0)
     record["deviceUId"] = MIXED_CASE_UID.upper()
     report_only_day = date(2026, 7, 15)
     api = FakeHistoryApi([record], daily_kwh={report_only_day: 5.5})
@@ -851,12 +861,39 @@ async def test_a_later_start_with_reports_matches_a_full_import(
     assert _hours_and_sums(partial) == _hours_and_sums(full)
 
 
+async def test_reports_are_read_only_for_days_a_finished_session_overlapped(
+    london, config_entry
+) -> None:
+    """Energy counts on the day it was delivered, so a session past midnight needs both days.
+
+    Today (6 Dec) is never read, even though a finished session overlapped it.
+    """
+    records = [
+        _record(_uid(1), "2026-11-30T23:30:00Z", "2026-12-02T01:00:00Z"),
+        _record(_uid(2), "2026-12-04T10:00:00Z", "2026-12-04T11:00:00Z"),
+        _record(_uid(3), "2026-12-05T22:00:00Z", "2026-12-06T02:00:00Z"),
+        _record(_uid(4), "2026-12-03T10:00:00Z", None),
+    ]
+    with mock_api(**FakeHistoryApi(records).overrides()) as mocks:
+        await _setup(london, config_entry)
+        mocks["get_daily_report"].reset_mock()
+        await _import(london, start_date="2026-11-28")
+
+    fetched = [call.args[0] for call in mocks["get_daily_report"].call_args_list]
+    assert fetched == [
+        date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2),
+        date(2026, 12, 4), date(2026, 12, 5),
+    ]
+
+
 async def test_a_reimport_fetches_only_the_reports_that_can_still_change(
     london, config_entry
 ) -> None:
     """Today is 6 Dec: today is never read, and filed days before the 4th are cached."""
     filed = {date(2026, 11, 1) + timedelta(days=n): 1.0 for n in range(36)}
-    with mock_api(**FakeHistoryApi([], daily_kwh=filed).overrides()) as mocks:
+    # A car left plugged in all month, so every day's report is read.
+    plugged_in = _record(_uid(1), "2026-11-01T08:00:00Z", "2026-12-06T08:00:00Z")
+    with mock_api(**FakeHistoryApi([plugged_in], daily_kwh=filed).overrides()) as mocks:
         await _setup(london, config_entry)
         await _import(london, start_date="2026-11-01")
         mocks["get_daily_report"].reset_mock()
@@ -870,7 +907,8 @@ async def test_a_malformed_daily_report_is_reported_as_an_error(
     london, config_entry
 ) -> None:
     broken = {"side_effect": lambda day: {"totals": {"energyKwh": "lots"}}}
-    with mock_api(**FakeHistoryApi([]).overrides(get_daily_report=broken)):
+    records = [_record(_uid(1), "2026-12-01T20:00:00Z", "2026-12-01T21:00:00Z")]
+    with mock_api(**FakeHistoryApi(records).overrides(get_daily_report=broken)):
         await _setup(london, config_entry)
         with pytest.raises(HomeAssistantError) as err:
             await _import(london, start_date="2026-12-01")
