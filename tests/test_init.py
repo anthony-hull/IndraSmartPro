@@ -27,6 +27,8 @@ from .conftest import mock_api
 VOLTAGE = "sensor.indra_smart_pro_voltage"
 CABLE = "binary_sensor.indra_smart_pro_cable_connected"
 SOLAR = "switch.indra_smart_pro_solar_matching"
+# The cache files every account shared before each got its own.
+LEGACY_CACHE_KEYS = ("indra_sessions", "indra_daily_reports")
 
 
 async def _setup(hass: HomeAssistant, entry) -> None:
@@ -219,3 +221,13 @@ async def test_removing_entry_deletes_its_baselines(
         await hass.config_entries.async_remove(config_entry.entry_id)
         await hass.async_block_till_done()
     assert key not in hass_storage
+async def test_setup_removes_the_caches_all_accounts_used_to_share(
+    hass: HomeAssistant, config_entry, hass_storage
+) -> None:
+    """Each account now has its own caches; the old shared files are never read again."""
+    for key in LEGACY_CACHE_KEYS:
+        hass_storage[key] = {"version": 1, "key": key, "data": {}}
+    with mock_api():
+        await _setup(hass, config_entry)
+
+    assert not set(LEGACY_CACHE_KEYS) & set(hass_storage)
