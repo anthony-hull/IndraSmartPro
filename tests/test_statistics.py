@@ -726,6 +726,84 @@ async def test_sessions_without_a_device_are_not_imported(london, config_entry) 
     assert await _rows(london) == []
 
 
+# -- importing a month at a time ----------------------------------------------------
+
+
+async def test_months_written_before_an_api_error_are_kept(london, config_entry) -> None:
+    """November is written before December's telemetry fails; the action still fails."""
+    records = [
+        _record(_uid(1), "2026-11-10T20:00:00Z", "2026-11-10T21:00:00Z", kwh=5),
+        _record(_uid(2), "2026-12-02T20:00:00Z", "2026-12-02T21:00:00Z", kwh=3),
+    ]
+
+    def telemetry(session_id: str) -> list:
+        if session_id == _uid(2):
+            raise IndraApiError("timed out")
+        return []
+
+    failing = {"side_effect": telemetry}
+    with mock_api(**FakeHistoryApi(records).overrides(get_transaction_telemetry=failing)):
+        await _setup(london, config_entry)
+        with pytest.raises(HomeAssistantError) as err:
+            await _import(london, start_date="2026-11-01")
+        await async_wait_recording_done(london)
+
+    assert_translated(err.value, "statistics_api_error")
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 11, 10, 20, tzinfo=UTC), pytest.approx(5))
+    ]
+
+
+async def test_a_session_across_a_month_boundary_puts_its_hours_in_each_month(
+    london, config_entry
+) -> None:
+    records = [_record(_uid(1), "2026-11-30T23:30:00Z", "2026-12-01T02:00:00Z", kwh=4)]
+    telemetry = {
+        _uid(1): [
+            {"time": "2026-11-30T23:45:00Z", "powerKw": 2},
+            {"time": "2026-12-01T00:30:00Z", "powerKw": 2},
+        ]
+    }
+
+    rows = await _import_and_read(
+        london, config_entry, FakeHistoryApi(records, telemetry), start_date="2026-11-01"
+    )
+
+    assert rows == [
+        (datetime(2026, 11, 30, 23, tzinfo=UTC), pytest.approx(2)),
+        (datetime(2026, 12, 1, 0, tzinfo=UTC), pytest.approx(4)),
+    ]
+
+
+async def test_an_hour_whose_energy_moved_to_the_next_month_is_rewritten(
+    london, config_entry
+) -> None:
+    """Telemetry that arrives later can move a session's energy into the next month."""
+    # Still being revised: it ended less than a day ago.
+    records = [_record(_uid(1), "2026-11-30T18:05:00Z", "2026-12-05T18:00:00Z", kwh=6)]
+    api = FakeHistoryApi(records)
+    with mock_api(**api.overrides()):
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-11-01")
+        api.telemetry[_uid(1)] = [{"time": "2026-12-01T00:30:00Z", "powerKw": 3}]
+        await _import(london, start_date="2026-11-01")
+
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 11, 30, 18, tzinfo=UTC), pytest.approx(0)),
+        (datetime(2026, 12, 1, 0, tzinfo=UTC), pytest.approx(6)),
+    ]
+
+
+async def test_an_import_reads_each_months_index_once(london, config_entry) -> None:
+    with mock_api(**FakeHistoryApi(RECORDS).overrides()) as mocks:
+        await _setup(london, config_entry)
+        mocks["get_transaction_index"].reset_mock()
+        await _import(london, start_date="2025-01-01")
+
+    months = _index_months(mocks)
+    assert months == _months_from((2024, 11), (2026, 12))
+
+
 # -- agreeing with Indra's daily reports -------------------------------------------
 
 
@@ -1025,7 +1103,8 @@ async def test_a_rejected_token_is_renewed_and_the_import_retried(london, config
                 return_value=True,
             ),
         ):
-            await _import(london)
+            # One month, so the sessions are read once per attempt.
+            await _import(london, start_date="2026-12-01")
 
     assert reads.await_count == 2
 

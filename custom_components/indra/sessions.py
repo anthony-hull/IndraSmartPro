@@ -39,6 +39,10 @@ INDEX_DATE_MARGIN = timedelta(days=1)
 # it existed hold only "sessions" and simply walk once more.
 NO_SESSIONS_BEFORE = "no_sessions_before"
 
+# Index pages already read, by (year, month), for a caller reading
+# neighbouring ranges in turn, such as an import done a month at a time.
+type IndexMemo = dict[tuple[int, int], list[Any]]
+
 
 def _require(condition: bool, message: str) -> None:
     """Raise ValueError with ``message`` unless ``condition`` holds."""
@@ -272,8 +276,13 @@ class SessionHistory:
         # The index's dates can be a day off Home Assistant's.
         return month - INDEX_DATE_MARGIN
 
-    async def async_get_sessions(self, start: date, end: date) -> list[ChargingSession]:
+    async def async_get_sessions(
+        self, start: date, end: date, index_memo: IndexMemo | None = None
+    ) -> list[ChargingSession]:
         """Sessions whose local start date is within [start, end], by start time.
+
+        Index pages in ``index_memo`` are not read again, and pages read are
+        added to it.
 
         Raises ValueError for a backwards range or a malformed record, and
         lets IndraApiError / IndraAuthError from the API propagate.
@@ -283,7 +292,8 @@ class SessionHistory:
         cache = await self._async_load_cache()
         cached_before = len(cache)
         sessions: dict[str, ChargingSession] = {}
-        for session_id in await self._async_candidate_ids(start, end):
+        memo = {} if index_memo is None else index_memo
+        for session_id in await self._async_candidate_ids(start, end, memo):
             session = cache.get(session_id) or await self._async_fetch(session_id)
             if session is not None and start <= session.local_start_date() <= end:
                 sessions[session.id] = session
@@ -297,19 +307,27 @@ class SessionHistory:
             data[NO_SESSIONS_BEFORE] = self._no_sessions_before.isoformat()
         await self._store.async_save(data)
 
-    async def _async_index(self, year: int, month: int) -> list[Any]:
+    async def _async_index(
+        self, year: int, month: int, memo: IndexMemo | None = None
+    ) -> list[Any]:
         """One month's index; raise ValueError if it is not a list."""
+        if memo is not None and (year, month) in memo:
+            return memo[year, month]
         index = await self._api.get_transaction_index(year, month)
         if not isinstance(index, list):
             raise ValueError("index is not a list")
+        if memo is not None:
+            memo[year, month] = index
         return index
 
-    async def _async_candidate_ids(self, start: date, end: date) -> list[str]:
+    async def _async_candidate_ids(
+        self, start: date, end: date, index_memo: IndexMemo
+    ) -> list[str]:
         """Ids of indexed sessions that may have started within the range."""
         first, last = start - INDEX_DATE_MARGIN, end + INDEX_DATE_MARGIN
         ids: dict[str, None] = {}
         for year, month in _months_between(first, last):
-            for entry in await self._async_index(year, month):
+            for entry in await self._async_index(year, month, index_memo):
                 entry = _as_mapping(entry, "index entry")
                 session_id = entry.get("id")
                 if not isinstance(session_id, str):
