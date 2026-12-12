@@ -111,7 +111,12 @@ class IndraConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            self._email = user_input[CONF_EMAIL]
+            # Email addresses are not case-sensitive, so the account's own
+            # address typed in another case, or with spaces, is still a match.
+            typed = user_input[CONF_EMAIL].strip()
+            if typed.casefold() == entry.data[CONF_EMAIL].casefold():
+                typed = entry.data[CONF_EMAIL]
+            self._email = typed
             await self.async_set_unique_id(self._email)
             self._abort_if_unique_id_mismatch(reason="wrong_account")
 
