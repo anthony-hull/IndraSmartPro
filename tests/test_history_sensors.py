@@ -19,6 +19,8 @@ from custom_components.indra.history_coordinator import (
 from . import fixtures
 from .conftest import mock_api
 from .session_fakes import (
+    MIXED_CASE_UID,
+    devices_listing,
     FakeIndex,
     expected_kwh_by_owner,
     load_records,
@@ -158,6 +160,22 @@ async def test_sessions_on_another_charger_are_not_counted(london, config_entry)
         state = london.states.get(LAST_MONTH)
 
     assert (float(state.state), state.attributes["session_count"]) == (0, 0)
+
+
+async def test_sessions_count_when_indra_spells_the_charger_id_in_another_case(
+    london, config_entry
+) -> None:
+    records = load_records(device_uid=MIXED_CASE_UID.upper())
+    february = started_between(records, *FEBRUARY)
+    devices = {"return_value": devices_listing(MIXED_CASE_UID)}
+    with mock_api(**FakeIndex(records).overrides(), get_devices=devices):
+        config_entry.add_to_hass(london)
+        assert await london.config_entries.async_setup(config_entry.entry_id)
+        await london.async_block_till_done()
+
+        state = london.states.get(LAST_MONTH)
+
+    assert float(state.state) == pytest.approx(_kwh(february))
 
 
 async def test_history_is_kept_in_runtime_data(london, loaded) -> None:

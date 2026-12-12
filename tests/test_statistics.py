@@ -40,6 +40,7 @@ from custom_components.indra.statistics import (
 from . import fixtures
 from .conftest import mock_api
 from .errors import assert_translated
+from .session_fakes import MIXED_CASE_UID, devices_listing
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sessions.jsonl"
 RECORDS = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
@@ -679,6 +680,24 @@ async def test_report_energy_on_a_day_without_sessions_goes_to_local_noon(
     rows = await _noon_rows(london, config_entry, date(2026, 7, 15), 5.5)
 
     assert rows == [(datetime(2026, 7, 15, 11, tzinfo=UTC), pytest.approx(5.5))]
+
+
+async def test_report_only_days_join_a_charger_whose_id_indra_spells_in_another_case(
+    london, config_entry
+) -> None:
+    """Sessions say the uid in capitals while the devices list says it in lowercase."""
+    record = _record("s1", "2026-07-14T20:00:00Z", "2026-07-14T21:00:00Z", kwh=4.0)
+    record["deviceUId"] = MIXED_CASE_UID.upper()
+    report_only_day = date(2026, 7, 15)
+    api = FakeHistoryApi([record], daily_kwh={report_only_day: 5.5})
+    devices = {"return_value": devices_listing(MIXED_CASE_UID)}
+    with mock_api(**api.overrides(get_devices=devices)):
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-07-14")
+
+    rows = await _rows(london, statistic_id_for(MIXED_CASE_UID))
+
+    assert rows[-1]["sum"] == pytest.approx(9.5)
 
 
 async def test_noon_on_the_spring_clock_change_is_still_local_noon(
