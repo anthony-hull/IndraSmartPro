@@ -22,7 +22,6 @@ PER_DEVICE_ANSWERS = {
     "get_solar_status": IDLE["solar"],
     "get_device_telemetry": IDLE["device_telemetry"],
     "get_current_transaction": IDLE["transaction"],
-    "get_schedules": IDLE["schedules"],
 }
 # Long enough for every call to start, short enough that a sequential poll fails fast.
 BARRIER_TIMEOUT_SECONDS = 5
