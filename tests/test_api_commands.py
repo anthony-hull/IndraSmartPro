@@ -12,7 +12,7 @@ import pytest
 from http.server import ThreadingHTTPServer
 
 from custom_components.indra import api as api_module
-from custom_components.indra.api import IndraApi, IndraAuthError
+from custom_components.indra.api import IndraApi, IndraApiError, IndraAuthError
 
 from .conftest import _StubHandler
 
@@ -194,16 +194,15 @@ def test_interrupt_modes_are_the_six_in_the_swagger():
 # -- transport failures --------------------------------------------------------
 
 
-def test_unreachable_api_makes_a_session_command_return_false(
-    socket_enabled, monkeypatch, caplog
+def test_an_unanswered_session_command_raises_rather_than_reading_as_refused(
+    socket_enabled, monkeypatch
 ):
+    """A timeout may still have reached the charger, so it must not be reported as refused."""
     monkeypatch.setattr(api_module, "API_URL", "http://127.0.0.1:9")
 
-    assert _api().pause_transaction(SESSION_UID) is False
-    messages = [
-        r.getMessage() for r in caplog.records if r.name == api_module.__name__
-    ]
-    assert messages == ["POST pause_transaction failed: ConnectionError"]
+    with pytest.raises(IndraApiError) as err:
+        _api().pause_transaction(SESSION_UID)
+    assert not isinstance(err.value, IndraAuthError)
 
 
 def test_session_commands_pass_the_request_timeout(server, monkeypatch):
