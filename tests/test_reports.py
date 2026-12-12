@@ -14,6 +14,7 @@ from custom_components.indra.reports import (
     STORAGE_KEY,
     STORAGE_VERSION,
     EnergyReports,
+    days_between,
     report_energy_kwh,
 )
 
@@ -73,7 +74,7 @@ def _daily(day: date) -> dict | None:
 async def test_daily_energy_is_given_for_every_day_in_the_range(frozen) -> None:
     with mock_api(get_daily_report={"side_effect": _daily}):
         energy = await _reports(frozen).async_daily_energy(
-            date(2026, 12, 1), date(2026, 12, 3)
+            days_between(date(2026, 12, 1), date(2026, 12, 3))
         )
 
     assert energy == {date(2026, 12, 1): 1, date(2026, 12, 2): None, date(2026, 12, 3): 3}
@@ -81,11 +82,13 @@ async def test_daily_energy_is_given_for_every_day_in_the_range(frozen) -> None:
 
 async def test_days_older_than_two_days_are_not_fetched_again(frozen) -> None:
     with mock_api(get_daily_report={"side_effect": _daily}) as mocks:
-        await _reports(frozen).async_daily_energy(date(2026, 11, 30), date(2026, 12, 5))
+        await _reports(frozen).async_daily_energy(
+            days_between(date(2026, 11, 30), date(2026, 12, 5))
+        )
         mocks["get_daily_report"].reset_mock()
         # A fresh reader, as after a restart: the cache is in the Store.
         energy = await _reports(frozen).async_daily_energy(
-            date(2026, 11, 30), date(2026, 12, 5)
+            days_between(date(2026, 11, 30), date(2026, 12, 5))
         )
 
     fetched = [call.args[0] for call in mocks["get_daily_report"].call_args_list]
@@ -99,9 +102,9 @@ async def test_days_older_than_two_days_are_not_fetched_again(frozen) -> None:
 
 async def _fetches_on_a_second_read(hass: HomeAssistant, day: date) -> int:
     with mock_api(get_daily_report={"return_value": None}) as mocks:
-        await _reports(hass).async_daily_energy(day, day)
+        await _reports(hass).async_daily_energy([day])
         mocks["get_daily_report"].reset_mock()
-        await _reports(hass).async_daily_energy(day, day)
+        await _reports(hass).async_daily_energy([day])
     return mocks["get_daily_report"].call_count
 
 
@@ -126,10 +129,14 @@ async def test_days_read_before_a_failure_are_kept(frozen) -> None:
 
     with mock_api(get_daily_report={"side_effect": failing_on_the_third}) as mocks:
         with pytest.raises(IndraApiError):
-            await _reports(frozen).async_daily_energy(date(2026, 11, 1), date(2026, 11, 4))
+            await _reports(frozen).async_daily_energy(
+                days_between(date(2026, 11, 1), date(2026, 11, 4))
+            )
         mocks["get_daily_report"].side_effect = _daily
         mocks["get_daily_report"].reset_mock()
-        await _reports(frozen).async_daily_energy(date(2026, 11, 1), date(2026, 11, 4))
+        await _reports(frozen).async_daily_energy(
+            days_between(date(2026, 11, 1), date(2026, 11, 4))
+        )
 
     fetched = [call.args[0] for call in mocks["get_daily_report"].call_args_list]
     assert fetched == [date(2026, 11, 3), date(2026, 11, 4)]
@@ -143,7 +150,7 @@ async def test_an_unreadable_cache_entry_is_fetched_again(frozen, hass_storage) 
     }
     with mock_api(get_daily_report={"return_value": _report(9)}) as mocks:
         energy = await _reports(frozen).async_daily_energy(
-            date(2026, 11, 1), date(2026, 11, 2)
+            days_between(date(2026, 11, 1), date(2026, 11, 2))
         )
 
     assert (energy, mocks["get_daily_report"].call_count) == (
@@ -155,7 +162,7 @@ async def test_an_unreadable_cache_entry_is_fetched_again(frozen, hass_storage) 
 async def test_an_empty_range_fetches_nothing(frozen) -> None:
     with mock_api() as mocks:
         energy = await _reports(frozen).async_daily_energy(
-            date(2026, 12, 6), date(2026, 12, 5)
+            days_between(date(2026, 12, 6), date(2026, 12, 5))
         )
 
     assert (energy, mocks["get_daily_report"].call_count) == ({}, 0)
@@ -197,8 +204,12 @@ async def test_two_first_reads_at_once_keep_both_days_cached(frozen) -> None:
     with mock_api(get_daily_report={"side_effect": _daily}):
         reports = EnergyReports(frozen, api, store)
         await asyncio.gather(
-            reports.async_daily_energy(date(2026, 11, 1), date(2026, 11, 1)),
-            reports.async_daily_energy(date(2026, 11, 3), date(2026, 11, 3)),
+            reports.async_daily_energy(
+                days_between(date(2026, 11, 1), date(2026, 11, 1))
+            ),
+            reports.async_daily_energy(
+                days_between(date(2026, 11, 3), date(2026, 11, 3))
+            ),
         )
 
     assert set(store.saved["days"]) == {"2026-11-01", "2026-11-03"}

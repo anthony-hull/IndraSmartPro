@@ -103,17 +103,14 @@ All data comes from Indra's cloud, not from the charger on your network. Home As
 2. Open the three-dot menu next to your account and choose **Delete**.
 3. To remove the code as well, uninstall it from the Marketplace or HACS, or delete `config/custom_components/indra`, then restart Home Assistant.
 
-Deleting the integration removes its devices and entities. These stay behind:
+Deleting the integration removes its devices and entities, and the files it keeps in `config/.storage/`, one set per account:
 
-- **`.storage/indra_sessions`**: the cached charging history (finished sessions, so they are not downloaded again).
-- **`.storage/indra_daily_reports`**: the cached daily energy reports the statistics import scales to.
-- **`.storage/indra_session_baselines`**: the energy reading at plug-in, used for **Current Session Energy**.
-- **Imported statistics** (`indra:charging_energy_<charger id>`), and their place in the Energy dashboard.
+- **`indra_sessions.<entry id>`**: the cached charging history (finished sessions, so they are not downloaded again), and the first month your account has sessions in, so the statistics import does not search for it again.
+- **`indra_daily_reports.<entry id>`**: the cached daily energy reports the statistics import scales to.
+- **`indra_session_energy.<entry id>`**: each finished session's energy by hour, so the statistics import does not download its power readings again.
+- **`indra_session_baselines.<entry id>`**: the energy reading at plug-in, used for **Current Session Energy**.
 
-They do no harm and are reused if you set the integration up again. To get rid of them:
-
-- Stop Home Assistant, delete the three files from `config/.storage/`, then start it again.
-- Remove the statistic from **Settings** → **Dashboards** → **Energy** if you added it there. Then open **Developer Tools** → **Statistics**, search for `indra:charging_energy`, and delete it if Home Assistant offers a fix for it. If it does not, the recorder's `recorder/clear_statistics` WebSocket command removes a statistic by id.
+The **imported statistics** (`indra:charging_energy_<charger id>`) stay behind, with their place in the Energy dashboard. They do no harm and are reused if you set the integration up again. To get rid of them, remove the statistic from **Settings** → **Dashboards** → **Energy** if you added it there. Then open **Developer Tools** → **Statistics**, search for `indra:charging_energy`, and delete it if Home Assistant offers a fix for it. If it does not, the recorder's `recorder/clear_statistics` WebSocket command removes a statistic by id.
 
 ## Use cases
 
@@ -157,7 +154,7 @@ Imports your finished charging sessions into Home Assistant's long-term statisti
 
 | Field | Required | Description |
 |---|---|---|
-| `start_date` | no | First day to import. By default the import covers the last 36 calendar months, this one included, but never before 1 January 2024. |
+| `start_date` | no | First day to import. By default the import starts at the first month your account has a charging session in, so it covers the charger's whole history. The first import finds that month by reading Indra's monthly list of sessions forward from October 2013, when Indra was founded, one request per month, and remembers it, so later imports start there straight away. An account with no sessions yet remembers how far the search got and carries on from there next time. A date you give is used as it is. |
 | `config_entry_id` | only with more than one Indra account | Which Indra account to use. |
 
 ```yaml
@@ -168,9 +165,11 @@ data:
 
 Each session's energy is counted in the hour it started. If Indra has power readings for the session, the energy is split across the hours in proportion to the power drawn in each. It is never spread evenly over the time the car was plugged in, because a session can stay open for weeks.
 
-Each day's total then comes from Indra's daily report, which counts energy on the day it was delivered. The hours on that day keep their shape but are scaled so they add up to the report. A day with report energy but no session goes into the hour holding noon. A day Indra has no report for keeps the session figures. Today is left unscaled until a later import, because its report is still growing. Past days' reports are stored locally, so a second import only downloads the last two days again. With more than one charger on the account, every charger's hours on a day are scaled by the same factor, and report energy on a day with no session is left out because it cannot be given to one charger.
+Each day's total then comes from Indra's daily report, which counts energy on the day it was delivered. Reports are read only for the days a finished session ran on, from the day it started to the day it ended, so report energy on a day no session touched is not imported. The hours on a day keep their shape but are scaled so they add up to the report. A day a session ran on but has no session energy (such as the second day of a session that ran past midnight, with no power readings) gets its report energy in the hour holding noon. A day Indra has no report for keeps the session figures. Today is left unscaled until a later import, because its report is still growing. Past days' reports are stored locally, so a second import only downloads the last two days again. With more than one charger on the account, every charger's hours on a day are scaled by the same factor, and report energy on a day with no session energy is left out because it cannot be given to one charger.
 
-An import covers the hours from its start date on. A session that started up to 31 days before that date still counts for the hours it drew power inside the import. Energy drawn before the start date is not imported. Sessions still in progress are skipped and picked up by the next import. Running the import again, from the same or a later date, gives the same figures and does not count anything twice. If Indra's power readings for a session change between imports, the hours are moved to match.
+An import covers the hours from its start date on. A session that started up to 31 days before that date still counts for the hours it drew power inside the import. Energy drawn before the start date is not imported. Sessions still in progress are skipped and picked up by the next import. Running the import again, from the same or a later date, gives the same figures and does not count anything twice. If Indra's power readings for a session change between imports, the hours are moved to match, until a day after the session ended. From then on its split into hours is stored locally and its power readings are not downloaded again, so a second import downloads them only for recent sessions.
+
+The import works a month at a time and saves each month before reading the next. If Indra fails part way through, the months already done are kept and the action still reports the error; running it again redoes the rest.
 
 ### `indra.pause_charging`, `indra.resume_charging` and `indra.interrupt_charging`
 
@@ -314,7 +313,7 @@ The charger's entities go unavailable when a poll of Indra's cloud fails, and co
 Indra did not accept the command, or could not be reached. Try again, or try the same thing in the Indra app. If the error says the login has expired, follow the log-in prompt above.
 
 ### Home Assistant is slow to start, or the integration retries setup
-Setup waits for the first poll and for this month's and last month's charging history. Each request to Indra can take up to 30 seconds before it gives up. The first start after installing downloads every session in those two months; later starts use the copy kept in `.storage/indra_sessions`. If Indra cannot be reached, Home Assistant keeps retrying the setup in the background until it can.
+Setup waits for the first poll and for this month's and last month's charging history. Each request to Indra can take up to 30 seconds before it gives up. The first start after installing downloads every session in those two months; later starts use the copy kept in `.storage/indra_sessions.<entry id>`. If Indra cannot be reached, Home Assistant keeps retrying the setup in the background until it can.
 
 ### Energy totals differ from Indra's monthly report
 The monthly sensors, `indra.get_sessions` and the imported statistics add up the sessions that started in each month, like the list of charges in the Indra app. Indra's monthly report appears to count energy on the day it was delivered, so a session that runs past midnight at the end of a month lands in a different month there. The totals can differ by tens of kWh: February 2026 was 411.49 kWh in one live report against 357.6 kWh for the sessions that started in February. Neither figure is wrong; they count different things.

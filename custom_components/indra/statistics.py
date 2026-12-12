@@ -19,17 +19,17 @@ An import covers the hours from its start date on, whichever session the
 energy came from, and rewrites every row in that window. The cumulative
 sum continues from the last row before the window, so importing again,
 from the same or a later start date, writes the same rows a full import
-would.
+would. It is written a local month at a time, so an error part way keeps
+the months already written.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from functools import partial
 
 import voluptuous as vol
 from homeassistant.components.recorder.models import (
@@ -49,12 +49,15 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .api import IndraApi, IndraApiError
+from .api import IndraApiError, IndraAuthError
+from .command_services import async_run_with_token_refresh
 from .const import DOMAIN
 from .coordinator import MALFORMED_RESPONSE_ERRORS
 from .data import IndraConfigEntry
 from .entry_lookup import loaded_indra_entry
-from .sessions import ChargingSession
+from .reports import days_between
+from .session_energy import SessionEnergy, floor_to_hour
+from .sessions import ChargingSession, IndexMemo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,11 +68,11 @@ ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 STATISTIC_NAME = "Indra charging energy"
 ENERGY_UNIT_CLASS = "energy"
 
-# Indra Smart PRO history does not go back further than this.
-EARLIEST_START_DATE = date(2024, 1, 1)
-# Without a start date, look back this many calendar months, this one included.
-MAX_IMPORT_MONTHS = 36
-MONTHS_PER_YEAR = 12
+# An import without a start date looks for the account's first session from
+# the day Indra Renewable Technologies Ltd was incorporated (Companies House
+# 08740976), so it covers any charger's whole history. No limit on Indra's
+# retention is known.
+INDRA_FOUNDED = date(2013, 10, 21)
 
 # How long before the import window a session may have started and still
 # draw power inside it. No session's telemetry has been seen with data yet,
@@ -90,7 +93,8 @@ IMPORT_STATISTICS_SCHEMA = vol.Schema(
 
 def statistic_id_for(device_uid: str) -> str:
     """The external statistic id holding one charger's charging energy."""
-    return f"{DOMAIN}:charging_energy_{device_uid.replace('-', '_')}"
+    # Statistic ids must be lowercase; Indra may send uids in either case.
+    return f"{DOMAIN}:charging_energy_{device_uid.lower().replace('-', '_')}"
 
 
 def statistic_metadata(device_uid: str) -> StatisticMetaData:
@@ -106,64 +110,17 @@ def statistic_metadata(device_uid: str) -> StatisticMetaData:
     )
 
 
-def default_start_date(today: date) -> date:
-    """First day of the oldest month an import without a start date covers."""
-    months_back = MAX_IMPORT_MONTHS - 1
-    month_index = today.year * MONTHS_PER_YEAR + today.month - 1 - months_back
-    oldest = date(month_index // MONTHS_PER_YEAR, month_index % MONTHS_PER_YEAR + 1, 1)
-    return max(oldest, EARLIEST_START_DATE)
+def _local_months(first: date, last: date) -> Iterator[tuple[date, date]]:
+    """The first and last day of each local month from ``first`` to ``last``.
 
-
-def _floor_to_hour(moment: datetime) -> datetime:
-    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-
-
-def _sample_power(sample: Any) -> tuple[datetime, float] | None:
-    """(hour, kW) from one telemetry sample, or None if it is unusable."""
-    if not isinstance(sample, Mapping):
-        return None
-    power = sample.get("powerKw")
-    # bool is an int subclass, but True is never a power reading.
-    if isinstance(power, bool) or not isinstance(power, int | float | str):
-        return None
-    try:
-        power_kw = float(power)
-    except ValueError:
-        return None
-    time = sample.get("time")
-    parsed = dt_util.parse_datetime(time) if isinstance(time, str) else None
-    # A sample without a zone cannot be placed in an hour with confidence.
-    if parsed is None or parsed.tzinfo is None or not power_kw > 0:
-        return None
-    return _floor_to_hour(parsed), power_kw
-
-
-def _power_by_hour(samples: Iterable[Any]) -> dict[datetime, float]:
-    """Total sampled kW per UTC hour, ignoring unusable samples."""
-    power: dict[datetime, float] = defaultdict(float)
-    for sample in samples:
-        if (reading := _sample_power(sample)) is not None:
-            hour, power_kw = reading
-            power[hour] += power_kw
-    return power
-
-
-def hourly_energy(
-    session: ChargingSession, samples: Iterable[Any]
-) -> dict[datetime, float]:
-    """Split a session's energy (kWh) into UTC hours.
-
-    With usable telemetry, each hour gets a share in proportion to the
-    power sampled in it; otherwise everything goes into the start hour.
+    The first and last months are cut short at ``first`` and ``last``.
     """
-    power = _power_by_hour(samples)
-    total_power = math.fsum(power.values())
-    if not total_power > 0:
-        return {_floor_to_hour(session.start): session.energy_kwh}
-    return {
-        hour: session.energy_kwh * hour_power / total_power
-        for hour, hour_power in sorted(power.items())
-    }
+    month_first = first
+    while month_first <= last:
+        # Any day 32 days on from the 1st is in the next month.
+        next_month = (month_first.replace(day=1) + timedelta(days=32)).replace(day=1)
+        yield month_first, min(last, next_month - timedelta(days=1))
+        month_first = next_month
 
 
 def cumulative_rows(
@@ -180,7 +137,7 @@ def cumulative_rows(
 
 def _window_start(start_date: date) -> datetime:
     """The UTC hour in which ``start_date`` begins in Home Assistant's zone."""
-    return _floor_to_hour(dt_util.start_of_local_day(start_date))
+    return floor_to_hour(dt_util.start_of_local_day(start_date))
 
 
 async def _async_hourly_sums(
@@ -209,29 +166,41 @@ async def _async_sum_before(
 
 
 async def _async_stored_hours(
-    hass: HomeAssistant, statistic_id: str, window_start: datetime
+    hass: HomeAssistant, statistic_id: str, start: datetime, end: datetime
 ) -> list[datetime]:
-    """Hours in the window that already have a row from an earlier import."""
-    rows = await _async_hourly_sums(hass, statistic_id, window_start, None)
+    """Hours in [start, end) that already have a row from an earlier import.
+
+    Bounded at ``end`` so that rows this import wrote for earlier months,
+    which the recorder may or may not have saved yet, are never read.
+    """
+    rows = await _async_hourly_sums(hass, statistic_id, start, end)
     return [datetime.fromtimestamp(row["start"], UTC) for row in rows]
 
 
 async def _async_energy_by_device(
-    hass: HomeAssistant,
-    api: IndraApi,
+    session_energy: SessionEnergy,
     sessions: Iterable[ChargingSession],
-    window_start: datetime,
+    start: datetime,
+    end: datetime,
 ) -> dict[str, dict[datetime, float]]:
-    """Hourly energy per charger drawn from ``window_start`` on."""
+    """Hourly energy per charger drawn in [start, end) by finished sessions."""
+    # Keyed lowercase like the statistic id, so a uid the devices list
+    # spells in another case still lands on the same rows.
+    owners = {
+        s.id: s.device_uid.lower()
+        for s in sessions
+        if s.end is not None and s.device_uid is not None
+    }
+    by_session = await session_energy.async_hourly_energy(
+        [s for s in sessions if s.id in owners]
+    )
     energy: dict[str, dict[datetime, float]] = defaultdict(lambda: defaultdict(float))
-    for session in sessions:
-        if session.end is None or session.device_uid is None:
-            continue
-        samples = await api.get_transaction_telemetry(session.id)
-        for hour, kwh in hourly_energy(session, samples).items():
-            # Energy drawn earlier belongs to the sum the window continues from.
-            if hour >= window_start:
-                energy[session.device_uid][hour] += kwh
+    for session_id, energy_by_hour in by_session.items():
+        for hour, kwh in energy_by_hour.items():
+            # Energy drawn earlier belongs to the sum the window continues
+            # from; energy drawn later belongs to a later month.
+            if start <= hour < end:
+                energy[owners[session_id]][hour] += kwh
     return energy
 
 
@@ -241,7 +210,25 @@ def _local_day(hour: datetime) -> date:
 
 def _local_noon(day: date) -> datetime:
     """The UTC hour holding noon of ``day`` in Home Assistant's zone."""
-    return _floor_to_hour(datetime.combine(day, LOCAL_NOON, dt_util.get_default_time_zone()))
+    return floor_to_hour(datetime.combine(day, LOCAL_NOON, dt_util.get_default_time_zone()))
+
+
+def _session_days(
+    sessions: Iterable[ChargingSession], first: date, last: date
+) -> list[date]:
+    """Local days in [first, last] that a finished session overlapped.
+
+    A report counts energy on the day it was delivered, so a session that
+    ran past midnight needs every day it ran on. Days no session touched
+    are not read: their report energy has no session to place it.
+    """
+    days: set[date] = set()
+    for session in sessions:
+        if session.end is not None:
+            span_first = max(first, session.local_start_date())
+            span_last = min(last, _local_day(session.end))
+            days.update(days_between(span_first, span_last))
+    return sorted(days)
 
 
 def _energy_by_local_day(
@@ -301,57 +288,100 @@ def scale_to_daily_reports(
 
 
 def _only_charger(entry: IndraConfigEntry) -> str | None:
-    """The account's charger, if it has exactly one."""
+    """The account's charger in lowercase, if it has exactly one."""
     devices = (entry.runtime_data.coordinator.data or {}).get("devices", {})
-    return next(iter(devices)) if len(devices) == 1 else None
+    return next(iter(devices)).lower() if len(devices) == 1 else None
 
 
-async def _async_write_device_rows(
-    hass: HomeAssistant,
-    device_uid: str,
-    energy_by_hour: dict[datetime, float],
-    window_start: datetime,
-) -> None:
-    """Replace one charger's rows in the window with freshly computed ones."""
-    metadata = statistic_metadata(device_uid)
-    statistic_id = metadata["statistic_id"]
-    # Rewrite hours an earlier import filled but that now have no energy
-    # (e.g. telemetry arrived since), so they stop showing it.
-    for hour in await _async_stored_hours(hass, statistic_id, window_start):
-        energy_by_hour.setdefault(hour, 0.0)
-    starting_sum = await _async_sum_before(hass, statistic_id, window_start)
-    rows = cumulative_rows(energy_by_hour, starting_sum)
-    async_add_external_statistics(hass, metadata, rows)
-    _LOGGER.debug("Imported %d hourly charging-energy rows", len(rows))
+class _MonthlyImport:
+    """One import, written a local month at a time.
+
+    Each charger's running sum is carried here from one month to the next:
+    the recorder saves rows in the background, so the rows this import
+    wrote for earlier months cannot be relied on to be readable yet.
+    """
+
+    def __init__(self, hass: HomeAssistant, entry: IndraConfigEntry, today: date) -> None:
+        """Import for ``entry``; ``today``'s report is never read."""
+        self._hass = hass
+        self._runtime = entry.runtime_data
+        self._only_charger = _only_charger(entry)
+        devices = (self._runtime.coordinator.data or {}).get("devices", {})
+        self._chargers = {uid.lower() for uid in devices}
+        self._last_reported_day = today - timedelta(days=1)
+        self._sums: dict[str, float] = {}
+        self._index_memo: IndexMemo = {}
+
+    async def async_import_month(self, first: date, last: date) -> None:
+        """Rewrite every charger's rows for the local days [first, last]."""
+        start, end = _window_start(first), _window_start(last + timedelta(days=1))
+        sessions = await self._runtime.history.async_get_sessions(
+            first - SESSION_LOOKBACK, last, self._index_memo
+        )
+        energy = await _async_energy_by_device(
+            self._runtime.session_energy, sessions, start, end
+        )
+        reports = await self._runtime.reports.async_daily_energy(
+            _session_days(sessions, first, min(last, self._last_reported_day))
+        )
+        energy = scale_to_daily_reports(energy, reports, self._only_charger)
+        for device_uid in sorted(self._devices(energy, sessions)):
+            await self._async_write_device(device_uid, energy.get(device_uid, {}), start, end)
+
+    def _devices(
+        self, energy: Mapping[str, object], sessions: Iterable[ChargingSession]
+    ) -> set[str]:
+        """Chargers that may have energy, or rows from an earlier import, this month."""
+        devices = set(energy) | set(self._sums) | self._chargers
+        devices.update(s.device_uid.lower() for s in sessions if s.device_uid)
+        return devices
+
+    async def _async_write_device(
+        self,
+        device_uid: str,
+        energy_by_hour: dict[datetime, float],
+        start: datetime,
+        end: datetime,
+    ) -> None:
+        """Replace one charger's rows in [start, end) with freshly computed ones."""
+        metadata = statistic_metadata(device_uid)
+        statistic_id = metadata["statistic_id"]
+        # Rewrite hours an earlier import filled but that now have no energy
+        # (e.g. telemetry arrived since), so they stop showing it.
+        for hour in await _async_stored_hours(self._hass, statistic_id, start, end):
+            energy_by_hour.setdefault(hour, 0.0)
+        if not energy_by_hour:
+            return
+        if device_uid not in self._sums:
+            self._sums[device_uid] = await _async_sum_before(self._hass, statistic_id, start)
+        rows = cumulative_rows(energy_by_hour, self._sums[device_uid])
+        self._sums[device_uid] = rows[-1]["sum"]
+        async_add_external_statistics(self._hass, metadata, rows)
+        _LOGGER.debug("Imported %d hourly charging-energy rows", len(rows))
 
 
 async def async_import_statistics(
-    hass: HomeAssistant, entry: IndraConfigEntry, start_date: date
+    hass: HomeAssistant, entry: IndraConfigEntry, start_date: date | None
 ) -> None:
     """Import the energy the entry's finished sessions drew from ``start_date`` on.
 
-    Sessions that started up to SESSION_LOOKBACK earlier are read too, since
-    their telemetry can put energy inside the window.
+    Without a start date, the import starts where the account's first
+    session can have. Each month is written before the next is read, so an
+    error keeps the months before it. Sessions that started up to
+    SESSION_LOOKBACK before a month are read too, since their telemetry can
+    put energy inside it.
 
     Raises IndraApiError for API failures, and one of MALFORMED_RESPONSE_ERRORS
     for a response that could not be read.
     """
-    runtime = entry.runtime_data
     today = dt_util.now().date()
-    sessions = await runtime.history.async_get_sessions(
-        start_date - SESSION_LOOKBACK, today
-    )
-    window_start = _window_start(start_date)
-    energy = await _async_energy_by_device(
-        hass, runtime.coordinator.api, sessions, window_start
-    )
-    # Today's report is still growing and its noon may be in the future.
-    reports = await runtime.reports.async_daily_energy(
-        start_date, today - timedelta(days=1)
-    )
-    energy = scale_to_daily_reports(energy, reports, _only_charger(entry))
-    for device_uid, energy_by_hour in energy.items():
-        await _async_write_device_rows(hass, device_uid, energy_by_hour, window_start)
+    if start_date is None:
+        start_date = await entry.runtime_data.history.async_earliest_session_day(
+            INDRA_FOUNDED, today
+        )
+    run = _MonthlyImport(hass, entry, today)
+    for first, last in _local_months(start_date, today):
+        await run.async_import_month(first, last)
 
 
 def _validation_error(key: str) -> ServiceValidationError:
@@ -363,11 +393,19 @@ async def _async_handle_import(call: ServiceCall) -> None:
     hass = call.hass
     entry = loaded_indra_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
     today = dt_util.now().date()
-    start_date = call.data.get(ATTR_START_DATE) or default_start_date(today)
-    if start_date > today:
+    start_date: date | None = call.data.get(ATTR_START_DATE)
+    if start_date is not None and start_date > today:
         raise _validation_error("import_start_in_future")
     try:
-        await async_import_statistics(hass, entry, start_date)
+        # A whole import is safe to repeat: it rewrites the same rows.
+        await async_run_with_token_refresh(
+            entry, partial(async_import_statistics, hass, entry, start_date)
+        )
+    except IndraAuthError as err:
+        entry.async_start_reauth(hass)
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="statistics_auth_failed"
+        ) from err
     except IndraApiError as err:
         raise HomeAssistantError(
             translation_domain=DOMAIN, translation_key="statistics_api_error"

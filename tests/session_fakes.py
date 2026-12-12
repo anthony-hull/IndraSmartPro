@@ -12,6 +12,18 @@ FIXTURE = Path(__file__).parent / "fixtures" / "sessions.jsonl"
 LONDON = ZoneInfo("Europe/London")
 
 
+# A uid with letters, so its spelling can differ in case between endpoints.
+MIXED_CASE_UID = "3f1c2a9e-0000-4000-8000-00000000abcd"
+
+
+def devices_listing(device_uid: str) -> list[dict]:
+    """The idle scenario's devices list, with the charger renamed to ``device_uid``."""
+    return [
+        {**device, "deviceUID": device_uid}
+        for device in fixtures.SCENARIOS["idle"]["devices"]
+    ]
+
+
 def load_records(device_uid: str = fixtures.DEVICE_UID) -> list[dict]:
     """All 197 fixture sessions, reassigned to ``device_uid``.
 
