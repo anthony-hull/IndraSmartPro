@@ -67,9 +67,10 @@ ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 STATISTIC_NAME = "Indra charging energy"
 ENERGY_UNIT_CLASS = "energy"
 
-# An import without a start date reads from the day Indra Renewable
-# Technologies Ltd was incorporated (Companies House 08740976), so it covers
-# any charger's whole history. No limit on Indra's retention is known.
+# An import without a start date looks for the account's first session from
+# the day Indra Renewable Technologies Ltd was incorporated (Companies House
+# 08740976), so it covers any charger's whole history. No limit on Indra's
+# retention is known.
 INDRA_FOUNDED = date(2013, 10, 21)
 
 # How long before the import window a session may have started and still
@@ -322,18 +323,21 @@ async def _async_write_device_rows(
 
 
 async def async_import_statistics(
-    hass: HomeAssistant, entry: IndraConfigEntry, start_date: date
+    hass: HomeAssistant, entry: IndraConfigEntry, start_date: date | None
 ) -> None:
     """Import the energy the entry's finished sessions drew from ``start_date`` on.
 
-    Sessions that started up to SESSION_LOOKBACK earlier are read too, since
-    their telemetry can put energy inside the window.
+    Without a start date, the import starts where the account's first
+    session can have. Sessions that started up to SESSION_LOOKBACK earlier
+    are read too, since their telemetry can put energy inside the window.
 
     Raises IndraApiError for API failures, and one of MALFORMED_RESPONSE_ERRORS
     for a response that could not be read.
     """
     runtime = entry.runtime_data
     today = dt_util.now().date()
+    if start_date is None:
+        start_date = await runtime.history.async_earliest_session_day(INDRA_FOUNDED, today)
     sessions = await runtime.history.async_get_sessions(
         start_date - SESSION_LOOKBACK, today
     )
@@ -359,8 +363,8 @@ async def _async_handle_import(call: ServiceCall) -> None:
     hass = call.hass
     entry = loaded_indra_entry(hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
     today = dt_util.now().date()
-    start_date = call.data.get(ATTR_START_DATE) or INDRA_FOUNDED
-    if start_date > today:
+    start_date: date | None = call.data.get(ATTR_START_DATE)
+    if start_date is not None and start_date > today:
         raise _validation_error("import_start_in_future")
     try:
         # A whole import is safe to repeat: it rewrites the same rows.

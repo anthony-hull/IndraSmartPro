@@ -34,6 +34,11 @@ SESSION_FINAL_AFTER = timedelta(days=1)
 # Home Assistant's by up to a day near midnight; look this far either side.
 INDEX_DATE_MARGIN = timedelta(days=1)
 
+# Stored with the cached sessions: the first month the index may list a
+# session in, so the walk to find it is not repeated. Files written before
+# it existed hold only "sessions" and simply walk once more.
+NO_SESSIONS_BEFORE = "no_sessions_before"
+
 
 def _require(condition: bool, message: str) -> None:
     """Raise ValueError with ``message`` unless ``condition`` holds."""
@@ -208,6 +213,18 @@ def _months_between(first: date, last: date) -> Iterable[tuple[int, int]]:
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
 
 
+def _month_start(day: date) -> date:
+    return day.replace(day=1)
+
+
+def _stored_month(value: Any) -> date | None:
+    """A month saved under NO_SESSIONS_BEFORE, or None if it is unreadable."""
+    try:
+        return _month_start(date.fromisoformat(value)) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
 def _index_date(entry: dict[str, Any]) -> date | None:
     """The local start date an index entry gives, or None if unreadable."""
     value = entry.get("localStartDate")
@@ -230,6 +247,30 @@ class SessionHistory:
         # The API records behind the cache. Storing these rather than our
         # own form keeps one parser, and keeps fields we do not read yet.
         self._records: dict[str, dict[str, Any]] = {}
+        self._no_sessions_before: date | None = None
+
+    async def async_earliest_session_day(self, earliest: date, today: date) -> date:
+        """The first local day a session can have started on, from ``earliest`` on.
+
+        Walks the index forward a month at a time until a month lists a
+        session, starting where the last walk stopped, and remembers that
+        month. With no session yet it remembers this month, which is read
+        again next time since sessions can still be added to it. A walk cut
+        short by an error remembers the month it failed on.
+        """
+        await self._async_load_cache()
+        month = self._no_sessions_before or _month_start(earliest)
+        try:
+            for year, month_number in _months_between(month, today):
+                month = date(year, month_number, 1)
+                if await self._async_index(year, month_number):
+                    break
+        finally:
+            if month != self._no_sessions_before:
+                self._no_sessions_before = month
+                await self._async_save()
+        # The index's dates can be a day off Home Assistant's.
+        return month - INDEX_DATE_MARGIN
 
     async def async_get_sessions(self, start: date, end: date) -> list[ChargingSession]:
         """Sessions whose local start date is within [start, end], by start time.
@@ -247,16 +288,28 @@ class SessionHistory:
             if session is not None and start <= session.local_start_date() <= end:
                 sessions[session.id] = session
         if len(cache) != cached_before:
-            await self._store.async_save({"sessions": self._records})
+            await self._async_save()
         return sorted(sessions.values(), key=lambda session: session.start)
+
+    async def _async_save(self) -> None:
+        data: dict[str, Any] = {"sessions": self._records}
+        if self._no_sessions_before is not None:
+            data[NO_SESSIONS_BEFORE] = self._no_sessions_before.isoformat()
+        await self._store.async_save(data)
+
+    async def _async_index(self, year: int, month: int) -> list[Any]:
+        """One month's index; raise ValueError if it is not a list."""
+        index = await self._api.get_transaction_index(year, month)
+        if not isinstance(index, list):
+            raise ValueError("index is not a list")
+        return index
 
     async def _async_candidate_ids(self, start: date, end: date) -> list[str]:
         """Ids of indexed sessions that may have started within the range."""
         first, last = start - INDEX_DATE_MARGIN, end + INDEX_DATE_MARGIN
         ids: dict[str, None] = {}
         for year, month in _months_between(first, last):
-            index = await self._api.get_transaction_index(year, month)
-            for entry in index:
+            for entry in await self._async_index(year, month):
                 entry = _as_mapping(entry, "index entry")
                 session_id = entry.get("id")
                 if not isinstance(session_id, str):
@@ -291,6 +344,7 @@ class SessionHistory:
         if not self._is_cache_loaded:
             stored = await self._store.async_load() or {}
             self._is_cache_loaded = True
+            self._no_sessions_before = _stored_month(stored.get(NO_SESSIONS_BEFORE))
             for session_id, raw in stored.get("sessions", {}).items():
                 try:
                     self._cache[session_id] = ChargingSession.from_api(raw)

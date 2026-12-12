@@ -537,21 +537,127 @@ async def test_a_start_date_of_today_is_allowed(london, config_entry) -> None:
     assert [row["sum"] for row in await _rows(london)] == [3]
 
 
-async def test_without_a_start_date_the_import_reads_back_to_indras_founding(
+def _index_months(mocks) -> list[tuple[int, int]]:
+    return [call.args for call in mocks["get_transaction_index"].call_args_list]
+
+
+def _months_from(first: tuple[int, int], last: tuple[int, int]) -> list[tuple[int, int]]:
+    """Every (year, month) from ``first`` to ``last``, inclusive."""
+    months, (year, month) = [], first
+    while (year, month) <= last:
+        months.append((year, month))
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return months
+
+
+# The account's first session, in March 2024.
+FIRST_SESSION = _record(_uid(1), "2024-03-10T20:00:00Z", "2024-03-10T22:00:00Z", kwh=7.5)
+
+
+async def _default_imports(
+    hass: HomeAssistant, entry: MockConfigEntry, api: FakeHistoryApi, times: int
+):
+    """Index months the last of ``times`` default imports read."""
+    with mock_api(**api.overrides()) as mocks:
+        await _setup(hass, entry)
+        for _ in range(times):
+            # Setup and earlier imports read months too; count only the last import.
+            mocks["get_transaction_index"].reset_mock()
+            await _import(hass)
+    return _index_months(mocks)
+
+
+async def test_without_sessions_a_default_import_walks_the_index_from_indras_founding(
     london, config_entry
 ) -> None:
-    api = FakeHistoryApi([])
-    with mock_api(**api.overrides()) as mocks:
+    """Indra was incorporated on 2013-10-21, so the walk starts in October 2013."""
+    months = await _default_imports(london, config_entry, FakeHistoryApi([]), times=1)
+
+    assert (months[0], months[-1]) == ((2013, 10), (2026, 12))
+    assert await _rows(london) == []
+
+
+async def test_a_default_import_walks_only_until_the_first_month_with_sessions(
+    london, config_entry
+) -> None:
+    """Months before 2024 are read once, by the walk, and not again by the import."""
+    months = await _default_imports(
+        london, config_entry, FakeHistoryApi([FIRST_SESSION]), times=1
+    )
+
+    assert [m for m in months if m < (2024, 1)] == _months_from((2013, 10), (2023, 12))
+    assert [row["sum"] for row in await _rows(london)] == [pytest.approx(7.5)]
+
+
+async def test_a_second_default_import_does_not_walk_the_index_again(
+    london, config_entry
+) -> None:
+    """It starts at March 2024; a session lookback before that is January."""
+    months = await _default_imports(
+        london, config_entry, FakeHistoryApi([FIRST_SESSION]), times=2
+    )
+
+    assert min(months) == (2024, 1)
+
+
+async def test_the_first_month_with_sessions_is_remembered_across_a_restart(
+    london, config_entry
+) -> None:
+    with mock_api(**FakeHistoryApi([FIRST_SESSION]).overrides()) as mocks:
         await _setup(london, config_entry)
-        # Setup reads recent months for the monthly sensors; count only the import.
+        await _import(london)
+        assert await london.config_entries.async_reload(config_entry.entry_id)
+        await london.async_block_till_done()
         mocks["get_transaction_index"].reset_mock()
         await _import(london)
 
-    months = [call.args for call in mocks["get_transaction_index"].call_args_list]
-    # Indra was incorporated on 2013-10-21; less the 31-day session lookback
-    # and the 1-day index margin, the first index read is September 2013.
-    assert (months[0], months[-1]) == ((2013, 9), (2026, 12))
-    assert await _rows(london) == []
+    assert min(_index_months(mocks)) == (2024, 1)
+
+
+async def test_with_no_sessions_yet_the_next_walk_resumes_from_this_month(
+    london, config_entry
+) -> None:
+    """The walk reached December 2026; the import reads a lookback before it."""
+    months = await _default_imports(london, config_entry, FakeHistoryApi([]), times=2)
+
+    assert min(months) == (2026, 10)
+
+
+async def test_a_first_session_after_an_empty_walk_is_still_imported(
+    london, config_entry
+) -> None:
+    api = FakeHistoryApi([])
+    with mock_api(**api.overrides()):
+        await _setup(london, config_entry)
+        await _import(london)
+        api.records[_uid(1)] = _record(
+            _uid(1), "2026-12-03T20:00:00Z", "2026-12-03T21:00:00Z", kwh=4
+        )
+        await _import(london)
+
+    assert [row["sum"] for row in await _rows(london)] == [pytest.approx(4)]
+
+
+async def test_a_walk_cut_short_by_an_api_error_resumes_where_it_stopped(
+    london, config_entry
+) -> None:
+    api = FakeHistoryApi([FIRST_SESSION])
+    failing_month = (2019, 6)
+
+    def index(year: int, month: int) -> list[dict]:
+        if (year, month) == failing_month:
+            raise IndraApiError("timed out")
+        return api.index(year, month)
+
+    with mock_api(**api.overrides(get_transaction_index={"side_effect": index})) as mocks:
+        await _setup(london, config_entry)
+        with pytest.raises(HomeAssistantError):
+            await _import(london)
+        failing_month = None
+        mocks["get_transaction_index"].reset_mock()
+        await _import(london)
+
+    assert _index_months(mocks)[0] == (2019, 6)
 
 
 async def test_a_start_date_in_the_future_is_refused(london, config_entry) -> None:

@@ -525,3 +525,34 @@ async def test_an_unreadable_finished_session_is_still_refused(london) -> None:
         await _history(london, _api(FakeIndex([broken]))).async_get_sessions(
             date(2026, 2, 1), date(2026, 2, 28)
         )
+
+
+# -- the first month with sessions -----------------------------------------------
+
+
+async def test_the_earliest_session_day_is_the_day_before_the_first_listed_month(london) -> None:
+    """The index's dates can be a day off Home Assistant's, so allow one day before."""
+    records = [_record(_uid(1), "2025-03-10T20:00:00Z", "2025-03-10T22:00:00Z")]
+
+    day = await _history(london, _api(FakeIndex(records))).async_earliest_session_day(
+        date(2024, 11, 20), date(2026, 12, 6)
+    )
+
+    assert day == date(2025, 2, 28)
+
+
+async def test_an_unreadable_remembered_month_walks_from_the_start_again(
+    london, hass_storage
+) -> None:
+    hass_storage[STORAGE_KEY] = {
+        "version": STORAGE_VERSION,
+        "key": STORAGE_KEY,
+        "data": {"sessions": {}, "no_sessions_before": "last spring"},
+    }
+    api = _api(FakeIndex([]))
+
+    await _history(london, api).async_earliest_session_day(date(2026, 10, 2), date(2026, 12, 6))
+
+    assert [c.args for c in api.get_transaction_index.call_args_list] == [
+        (2026, 10), (2026, 11), (2026, 12)
+    ]
