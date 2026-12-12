@@ -327,16 +327,14 @@ class IndraApi:
     def _session_command(
         self, method: str, url: str, name: str, body: dict[str, Any] | None = None
     ) -> bool:
-        """Send a session command: True on 200/202, False if refused or unsent.
+        """Send a session command: True on 200/202, False if Indra refused it.
 
         Unlike the charger switches' commands, a 401 raises IndraAuthError,
-        so the caller can tell an expired login from a refused command.
+        so the caller can tell an expired login from a refused command. A
+        request that got no answer raises IndraApiError rather than reading
+        as refused: a timed-out command may still have reached the charger.
         """
-        try:
-            response = self._request(method, url, name, json_body=body)
-        except IndraApiError as err:
-            _LOGGER.warning("%s", err)
-            return False
+        response = self._request(method, url, name, json_body=body)
         if response.status_code == 401:
             raise IndraAuthError("Authentication failed")
         return response.status_code in self._SESSION_COMMAND_OK_STATUSES

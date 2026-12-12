@@ -265,7 +265,7 @@
       "message": "Indra refused the {service} command."
     },
     "charging_command_api_error": {
-      "message": "Could not reach Indra to send the charging command."
+      "message": "Indra did not confirm the charging command. It may still have reached the charger, so check the charger before trying again."
     },
     "charging_command_auth_failed": {
       "message": "The Indra login has expired. Log in again, then retry."
