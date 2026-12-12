@@ -2,6 +2,18 @@
 
 Decisions that must not be unknowingly regressed. Newest first.
 
+## 2026-12-12: new chargers are added on the next poll
+
+**Every platform adds a charger's entities when a poll first lists it**, through
+`entity.async_add_charger_entities`, a coordinator listener. Until then dynamic-devices was
+marked exempt as "one charger per account", which contradicted the stale-device removal
+and the loops over every charger. The listener forgets a charger the poll no longer lists,
+so one that leaves (and loses its device and entities) and comes back is added again. An
+empty list changes nothing, matching the stale-device rule below: the entities still
+exist, and adding them again would clash on their unique ids. The account-wide report
+sensors stay on the charger that had them at setup until a reload, so their unique ids
+and statistics do not move. Tests: `tests/test_dynamic_devices.py`.
+
 ## 2026-12-12: bounded statistics import, charger ids in any case, caches removed with the entry
 
 From the upstream maintainer's review of the series (guybw/IndraSmartPro#11, 2026-12-08); item
@@ -231,8 +243,8 @@ measured against the live API.
 
 **A poll that returns no chargers removes no devices.** Each poll removes the device of
 any charger `/api/devices` no longer lists, but an empty list is ignored: setup requires
-a charger, so an empty list is likelier an Indra glitch, and entities are created only at
-setup, so removing the devices would lose every entity until a reload. A user can remove
+a charger, so an empty list is likelier an Indra glitch, and removing the devices would
+delete every entity until the chargers are listed again. A user can remove
 such a device by hand (`async_remove_config_entry_device` allows it for any charger the
 last poll did not return).
 

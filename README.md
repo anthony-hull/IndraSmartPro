@@ -96,6 +96,7 @@ All data comes from Indra's cloud, not from the charger on your network. Home As
 - **Monthly energy sensors** read Indra's session history every 30 minutes, so a finished session can take up to 30 minutes to count.
 - **Long-term statistics** change only when you run `indra.import_statistics`.
 - **The login token** is renewed automatically a week before it expires.
+- **Chargers** added to your Indra account appear on the next poll, and chargers taken off it are removed, without reloading the integration.
 
 ## Removing the integration
 
