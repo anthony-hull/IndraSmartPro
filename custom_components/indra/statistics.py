@@ -56,6 +56,7 @@ from .const import DOMAIN
 from .coordinator import MALFORMED_RESPONSE_ERRORS
 from .data import IndraConfigEntry
 from .entry_lookup import loaded_indra_entry
+from .reports import days_between
 from .sessions import ChargingSession
 
 _LOGGER = logging.getLogger(__name__)
@@ -241,6 +242,24 @@ def _local_noon(day: date) -> datetime:
     return _floor_to_hour(datetime.combine(day, LOCAL_NOON, dt_util.get_default_time_zone()))
 
 
+def _session_days(
+    sessions: Iterable[ChargingSession], first: date, last: date
+) -> list[date]:
+    """Local days in [first, last] that a finished session overlapped.
+
+    A report counts energy on the day it was delivered, so a session that
+    ran past midnight needs every day it ran on. Days no session touched
+    are not read: their report energy has no session to place it.
+    """
+    days: set[date] = set()
+    for session in sessions:
+        if session.end is not None:
+            span_first = max(first, session.local_start_date())
+            span_last = min(last, _local_day(session.end))
+            days.update(days_between(span_first, span_last))
+    return sorted(days)
+
+
 def _energy_by_local_day(
     energy: Mapping[str, Mapping[datetime, float]],
 ) -> dict[date, float]:
@@ -347,7 +366,7 @@ async def async_import_statistics(
     )
     # Today's report is still growing and its noon may be in the future.
     reports = await runtime.reports.async_daily_energy(
-        start_date, today - timedelta(days=1)
+        _session_days(sessions, start_date, today - timedelta(days=1))
     )
     energy = scale_to_daily_reports(energy, reports, _only_charger(entry))
     for device_uid, energy_by_hour in energy.items():
