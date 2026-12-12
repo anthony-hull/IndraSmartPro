@@ -2,17 +2,11 @@
 
 Decisions that must not be unknowingly regressed. Newest first.
 
-## 2026-12-07: the deploy script is tested against a fake ssh, never a host
+## 2026-12-12: no deploy script in the repo
 
-`scripts/deploy_to_ha.sh` sends its remote half as `sh -c '<script>'`, so it does not
-depend on the add-on's login shell (bash or zsh). The remote half reads
-`INDRA_CONFIG_DIR`, defaulting to `/config`; ssh does not forward it, so on a real host
-it is always `/config`. It exists so `tests/test_deploy_script.py` can run the remote
-half locally, through a fake `ssh` and `ha` first on `PATH`, against a temporary
-directory. Only a deploy refuses a dirty tree: rollback uploads nothing, and blocking it
-on an unrelated edit would get in the way when it is needed most. Untracked files do
-not count as dirty: `git archive HEAD` never ships them. The script has not
-yet been run against the live host.
+The upstream maintainer asked for `scripts/deploy_to_ha.sh` and its test to stay out of the
+series: Marketplace users install through HACS and would never run it. It is kept outside
+this repo by the developer who uses it.
 
 ## 2026-12-07: setup does not wait for the history; per-charger calls run together
 
