@@ -122,8 +122,8 @@ rules:
     status: done
     comment: README "Use cases" lists what the integration is for.
   dynamic-devices:
-    status: exempt
-    comment: An Indra account has a single charger; reloading the entry adds any new one.
+    status: done
+    comment: A charger added to the account gets its device and entities on the next poll, without a reload (entity.async_add_charger_entities); one that is removed and comes back is added again (tests/test_dynamic_devices.py).
   entity-category:
     status: done
     comment: Fault, status and frequency entities are diagnostic.
