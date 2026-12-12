@@ -43,6 +43,13 @@ HISTORY_FIRST_REFRESH_TASK = f"{DOMAIN} history first refresh"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
+# (version, key) of each cache that every account has its own copy of.
+_CACHES = (
+    (SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY),
+    (REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY),
+)
+
+
 def _entry_key(key: str, entry: IndraConfigEntry) -> str:
     """Storage key for one account's copy of a cache."""
     return f"{key}.{entry.entry_id}"
@@ -54,10 +61,7 @@ async def _async_remove_shared_caches(hass: HomeAssistant) -> None:
     Both are rebuilt from Indra, so nothing is lost; left alone they would
     sit in .storage unread.
     """
-    for version, key in (
-        (SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY),
-        (REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY),
-    ):
+    for version, key in _CACHES:
         await Store[dict[str, Any]](hass, version, key).async_remove()
 
 
@@ -166,5 +170,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> bo
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> None:
-    """Delete the entry's saved session baselines when it is removed."""
+    """Delete the entry's session baselines and caches when it is removed."""
     await Store(hass, STORAGE_VERSION, storage_key(entry.entry_id)).async_remove()
+    for version, key in _CACHES:
+        await Store[dict[str, Any]](hass, version, _entry_key(key, entry)).async_remove()
+
