@@ -27,7 +27,7 @@ from homeassistant.util import dt as dt_util
 
 from .coordinator import IndraDataUpdateCoordinator
 from .data import IndraConfigEntry
-from .entity import IndraEntity, build_device_info
+from .entity import IndraEntity, async_add_charger_entities, build_device_info
 from .history_coordinator import (
     EnergySummary,
     IndraHistoryCoordinator,
@@ -68,27 +68,26 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
     history_coordinator = entry.runtime_data.history_coordinator
 
-    entities: list[SensorEntity] = []
-    for device_uid, device_data in coordinator.data.get("devices", {}).items():
-        entities.extend(
-            IndraStatusSensor(coordinator, device_uid, description)
-            for description in STATUS_SENSOR_DESCRIPTIONS
-        )
-        entities.extend(
-            sensor_class(coordinator, device_uid) for sensor_class in FIXED_SENSORS
-        )
-        entities.extend(
-            IndraMonthlyEnergySensor(
-                history_coordinator,
-                device_uid,
-                device_data.get("device_info", {}),
-                description,
-            )
-            for description in MONTHLY_ENERGY_DESCRIPTIONS
-        )
-    entities.extend(_report_sensors(history_coordinator, coordinator.data))
+    def charger_sensors(device_uid: str) -> list[SensorEntity]:
+        device_info = coordinator.data["devices"][device_uid].get("device_info", {})
+        return [
+            *(
+                IndraStatusSensor(coordinator, device_uid, description)
+                for description in STATUS_SENSOR_DESCRIPTIONS
+            ),
+            *(sensor_class(coordinator, device_uid) for sensor_class in FIXED_SENSORS),
+            *(
+                IndraMonthlyEnergySensor(
+                    history_coordinator, device_uid, device_info, description
+                )
+                for description in MONTHLY_ENERGY_DESCRIPTIONS
+            ),
+        ]
 
-    async_add_entities(entities)
+    async_add_charger_entities(entry, async_add_entities, charger_sensors)
+    # The account-wide report sensors stay on the charger that carried them
+    # at setup; a charger added later does not move them until a reload.
+    async_add_entities(_report_sensors(history_coordinator, coordinator.data))
 
 
 def _report_sensors(

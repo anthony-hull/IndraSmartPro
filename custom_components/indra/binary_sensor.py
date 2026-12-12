@@ -14,7 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import CABLE_STATES_UNPLUGGED
 from .coordinator import IndraDataUpdateCoordinator
 from .data import IndraConfigEntry
-from .entity import IndraEntity
+from .entity import IndraEntity, async_add_charger_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,11 +67,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up Indra binary sensors from a config entry."""
     coordinator = entry.runtime_data.coordinator
-
-    async_add_entities(
-        IndraBinarySensor(coordinator, device_uid, description)
-        for device_uid in coordinator.data.get("devices", {})
-        for description in BINARY_SENSOR_DESCRIPTIONS
+    async_add_charger_entities(
+        entry,
+        async_add_entities,
+        lambda device_uid: (
+            IndraBinarySensor(coordinator, device_uid, description)
+            for description in BINARY_SENSOR_DESCRIPTIONS
+        ),
     )
 
 
