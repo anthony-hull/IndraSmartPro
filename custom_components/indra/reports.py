@@ -9,6 +9,7 @@ in a Home Assistant Store and not fetched again.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from collections.abc import Iterator
@@ -82,6 +83,7 @@ class EnergyReports:
         self._api = api
         self._store = store
         self._days: dict[str, float | None] | None = None
+        self._load_lock = asyncio.Lock()
 
     async def async_daily_energy(
         self, first: date, last: date
@@ -122,11 +124,19 @@ class EnergyReports:
         return report_energy_kwh(raw)
 
     async def _async_load(self) -> dict[str, float | None]:
-        """Read cached days once; an unreadable one is dropped and refetched."""
-        if self._days is None:
-            stored = await self._store.async_load() or {}
-            days = stored.get("days", {})
-            self._days = {key: value for key, value in days.items() if _cached_value(value)}
-            if len(self._days) != len(days):
-                _LOGGER.debug("Dropped %d unreadable cached reports", len(days) - len(self._days))
+        """Read cached days once; an unreadable one is dropped and refetched.
+
+        The lock makes a second reader wait for the first load rather than
+        start its own: two loads would leave two caches, and whichever saved
+        last would drop the days the other had cached.
+        """
+        async with self._load_lock:
+            if self._days is None:
+                stored = await self._store.async_load() or {}
+                days = stored.get("days", {})
+                self._days = {k: v for k, v in days.items() if _cached_value(v)}
+                if len(self._days) != len(days):
+                    _LOGGER.debug(
+                        "Dropped %d unreadable cached reports", len(days) - len(self._days)
+                    )
         return self._days
