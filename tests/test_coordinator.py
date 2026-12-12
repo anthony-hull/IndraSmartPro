@@ -73,6 +73,11 @@ async def test_programming_error_is_not_disguised_as_failed_update(
 
 SESSION_ENERGY = "sensor.indra_smart_pro_current_session_energy"
 BASELINES_KEY = "indra_session_baselines"
+
+
+def _saved_key(entry) -> str:
+    """The baselines file one config entry saves to."""
+    return f"{BASELINES_KEY}.{entry.entry_id}"
 WH_PER_KWH = 1000
 
 
@@ -216,7 +221,7 @@ async def test_plugging_in_stores_the_baseline_and_cable_state(
         mocks["get_device_properties"].side_effect = lambda uid: _properties("charging")
         await config_entry.runtime_data.coordinator.async_refresh()
 
-    assert hass_storage[BASELINES_KEY]["data"] == {
+    assert hass_storage[_saved_key(config_entry)]["data"] == {
         "baselines": {fixtures.DEVICE_UID: _meter_wh("idle")},
         "cable_connected": {fixtures.DEVICE_UID: True},
     }
@@ -230,7 +235,7 @@ async def test_nothing_is_stored_while_nothing_changes(
         await _setup(hass, config_entry)
         await config_entry.runtime_data.coordinator.async_refresh()
 
-    assert BASELINES_KEY not in hass_storage
+    assert _saved_key(config_entry) not in hass_storage
 
 
 async def test_one_charger_plugging_in_is_stored_whatever_the_next_one_does(
@@ -245,7 +250,7 @@ async def test_one_charger_plugging_in_is_stored_whatever_the_next_one_does(
     ):
         await _setup(hass, config_entry)
 
-    assert hass_storage[BASELINES_KEY]["data"]["cable_connected"] == {fixtures.DEVICE_UID: True}
+    assert hass_storage[_saved_key(config_entry)]["data"]["cable_connected"] == {fixtures.DEVICE_UID: True}
 
 
 @pytest.mark.parametrize(
@@ -288,7 +293,7 @@ async def test_unplugging_stores_the_cable_as_disconnected(
         mocks["get_device_properties"].side_effect = lambda uid: _properties("unplugged")
         await config_entry.runtime_data.coordinator.async_refresh()
 
-    assert hass_storage[BASELINES_KEY]["data"] == {
+    assert hass_storage[_saved_key(config_entry)]["data"] == {
         "baselines": {},
         "cable_connected": {fixtures.DEVICE_UID: False},
     }
