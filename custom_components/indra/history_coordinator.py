@@ -94,7 +94,13 @@ class MonthlyHistory:
 def _on_device(
     sessions: Iterable[ChargingSession], device_uid: str
 ) -> Iterable[ChargingSession]:
-    return (session for session in sessions if session.device_uid == device_uid)
+    # The devices list and the session records may spell a uid in different case.
+    wanted = device_uid.lower()
+    return (
+        session
+        for session in sessions
+        if session.device_uid is not None and session.device_uid.lower() == wanted
+    )
 
 
 def month_starts(today: date) -> tuple[date, date]:

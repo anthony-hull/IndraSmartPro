@@ -225,7 +225,9 @@ async def _async_energy_by_device(
         for hour, kwh in hourly_energy(session, samples).items():
             # Energy drawn earlier belongs to the sum the window continues from.
             if hour >= window_start:
-                energy[session.device_uid][hour] += kwh
+                # Keyed lowercase like the statistic id, so a uid the devices
+                # list spells in another case still lands on the same rows.
+                energy[session.device_uid.lower()][hour] += kwh
     return energy
 
 
@@ -295,9 +297,9 @@ def scale_to_daily_reports(
 
 
 def _only_charger(entry: IndraConfigEntry) -> str | None:
-    """The account's charger, if it has exactly one."""
+    """The account's charger in lowercase, if it has exactly one."""
     devices = (entry.runtime_data.coordinator.data or {}).get("devices", {})
-    return next(iter(devices)) if len(devices) == 1 else None
+    return next(iter(devices)).lower() if len(devices) == 1 else None
 
 
 async def _async_write_device_rows(
