@@ -27,6 +27,11 @@ from .reports import (
     EnergyReports,
 )
 from .services import async_setup_services
+from .session_energy import (
+    STORAGE_KEY as SESSION_ENERGY_STORAGE_KEY,
+    STORAGE_VERSION as SESSION_ENERGY_STORAGE_VERSION,
+    SessionEnergy,
+)
 from .sessions import (
     STORAGE_KEY as SESSIONS_STORAGE_KEY,
     STORAGE_VERSION as SESSIONS_STORAGE_VERSION,
@@ -43,10 +48,15 @@ HISTORY_FIRST_REFRESH_TASK = f"{DOMAIN} history first refresh"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
-# (version, key) of each cache that every account has its own copy of.
-_CACHES = (
+# (version, key) of the caches every account shared before each got its own.
+_SHARED_CACHES = (
     (SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY),
     (REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY),
+)
+# (version, key) of each cache that every account has its own copy of.
+_CACHES = (
+    *_SHARED_CACHES,
+    (SESSION_ENERGY_STORAGE_VERSION, SESSION_ENERGY_STORAGE_KEY),
 )
 
 
@@ -61,7 +71,7 @@ async def _async_remove_shared_caches(hass: HomeAssistant) -> None:
     Both are rebuilt from Indra, so nothing is lost; left alone they would
     sit in .storage unread.
     """
-    for version, key in _CACHES:
+    for version, key in _SHARED_CACHES:
         await Store[dict[str, Any]](hass, version, key).async_remove()
 
 
@@ -127,6 +137,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
         api,
         Store(hass, REPORTS_STORAGE_VERSION, _entry_key(REPORTS_STORAGE_KEY, entry)),
     )
+    session_energy = SessionEnergy(
+        hass,
+        api,
+        Store(
+            hass,
+            SESSION_ENERGY_STORAGE_VERSION,
+            _entry_key(SESSION_ENERGY_STORAGE_KEY, entry),
+        ),
+    )
     history_coordinator = IndraHistoryCoordinator(hass, entry, history, reports)
     # The monthly totals are extras, and reading them takes one call per
     # session, so setup does not wait: those sensors stay unavailable until
@@ -140,6 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
         history=history,
         history_coordinator=history_coordinator,
         reports=reports,
+        session_energy=session_energy,
     )
 
     # Listen for options updates

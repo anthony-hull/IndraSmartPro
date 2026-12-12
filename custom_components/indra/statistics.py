@@ -26,12 +26,10 @@ the months already written.
 from __future__ import annotations
 
 import logging
-import math
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
-from typing import Any
 
 import voluptuous as vol
 from homeassistant.components.recorder.models import (
@@ -51,13 +49,14 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .api import IndraApi, IndraApiError, IndraAuthError
+from .api import IndraApiError, IndraAuthError
 from .command_services import async_run_with_token_refresh
 from .const import DOMAIN
 from .coordinator import MALFORMED_RESPONSE_ERRORS
 from .data import IndraConfigEntry
 from .entry_lookup import loaded_indra_entry
 from .reports import days_between
+from .session_energy import SessionEnergy, floor_to_hour
 from .sessions import ChargingSession, IndexMemo
 
 _LOGGER = logging.getLogger(__name__)
@@ -111,58 +110,6 @@ def statistic_metadata(device_uid: str) -> StatisticMetaData:
     )
 
 
-def _floor_to_hour(moment: datetime) -> datetime:
-    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-
-
-def _sample_power(sample: Any) -> tuple[datetime, float] | None:
-    """(hour, kW) from one telemetry sample, or None if it is unusable."""
-    if not isinstance(sample, Mapping):
-        return None
-    power = sample.get("powerKw")
-    # bool is an int subclass, but True is never a power reading.
-    if isinstance(power, bool) or not isinstance(power, int | float | str):
-        return None
-    try:
-        power_kw = float(power)
-    except ValueError:
-        return None
-    time = sample.get("time")
-    parsed = dt_util.parse_datetime(time) if isinstance(time, str) else None
-    # A sample without a zone cannot be placed in an hour with confidence.
-    if parsed is None or parsed.tzinfo is None or not power_kw > 0:
-        return None
-    return _floor_to_hour(parsed), power_kw
-
-
-def _power_by_hour(samples: Iterable[Any]) -> dict[datetime, float]:
-    """Total sampled kW per UTC hour, ignoring unusable samples."""
-    power: dict[datetime, float] = defaultdict(float)
-    for sample in samples:
-        if (reading := _sample_power(sample)) is not None:
-            hour, power_kw = reading
-            power[hour] += power_kw
-    return power
-
-
-def hourly_energy(
-    session: ChargingSession, samples: Iterable[Any]
-) -> dict[datetime, float]:
-    """Split a session's energy (kWh) into UTC hours.
-
-    With usable telemetry, each hour gets a share in proportion to the
-    power sampled in it; otherwise everything goes into the start hour.
-    """
-    power = _power_by_hour(samples)
-    total_power = math.fsum(power.values())
-    if not total_power > 0:
-        return {_floor_to_hour(session.start): session.energy_kwh}
-    return {
-        hour: session.energy_kwh * hour_power / total_power
-        for hour, hour_power in sorted(power.items())
-    }
-
-
 def _local_months(first: date, last: date) -> Iterator[tuple[date, date]]:
     """The first and last day of each local month from ``first`` to ``last``.
 
@@ -190,7 +137,7 @@ def cumulative_rows(
 
 def _window_start(start_date: date) -> datetime:
     """The UTC hour in which ``start_date`` begins in Home Assistant's zone."""
-    return _floor_to_hour(dt_util.start_of_local_day(start_date))
+    return floor_to_hour(dt_util.start_of_local_day(start_date))
 
 
 async def _async_hourly_sums(
@@ -231,24 +178,29 @@ async def _async_stored_hours(
 
 
 async def _async_energy_by_device(
-    api: IndraApi,
+    session_energy: SessionEnergy,
     sessions: Iterable[ChargingSession],
     start: datetime,
     end: datetime,
 ) -> dict[str, dict[datetime, float]]:
-    """Hourly energy per charger drawn in [start, end)."""
+    """Hourly energy per charger drawn in [start, end) by finished sessions."""
+    # Keyed lowercase like the statistic id, so a uid the devices list
+    # spells in another case still lands on the same rows.
+    owners = {
+        s.id: s.device_uid.lower()
+        for s in sessions
+        if s.end is not None and s.device_uid is not None
+    }
+    by_session = await session_energy.async_hourly_energy(
+        [s for s in sessions if s.id in owners]
+    )
     energy: dict[str, dict[datetime, float]] = defaultdict(lambda: defaultdict(float))
-    for session in sessions:
-        if session.end is None or session.device_uid is None:
-            continue
-        samples = await api.get_transaction_telemetry(session.id)
-        for hour, kwh in hourly_energy(session, samples).items():
+    for session_id, energy_by_hour in by_session.items():
+        for hour, kwh in energy_by_hour.items():
             # Energy drawn earlier belongs to the sum the window continues
             # from; energy drawn later belongs to a later month.
             if start <= hour < end:
-                # Keyed lowercase like the statistic id, so a uid the devices
-                # list spells in another case still lands on the same rows.
-                energy[session.device_uid.lower()][hour] += kwh
+                energy[owners[session_id]][hour] += kwh
     return energy
 
 
@@ -258,7 +210,7 @@ def _local_day(hour: datetime) -> date:
 
 def _local_noon(day: date) -> datetime:
     """The UTC hour holding noon of ``day`` in Home Assistant's zone."""
-    return _floor_to_hour(datetime.combine(day, LOCAL_NOON, dt_util.get_default_time_zone()))
+    return floor_to_hour(datetime.combine(day, LOCAL_NOON, dt_util.get_default_time_zone()))
 
 
 def _session_days(
@@ -367,7 +319,7 @@ class _MonthlyImport:
             first - SESSION_LOOKBACK, last, self._index_memo
         )
         energy = await _async_energy_by_device(
-            self._runtime.coordinator.api, sessions, start, end
+            self._runtime.session_energy, sessions, start, end
         )
         reports = await self._runtime.reports.async_daily_energy(
             _session_days(sessions, first, min(last, self._last_reported_day))
