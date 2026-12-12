@@ -192,7 +192,7 @@ class _SlowStore:
 
 async def test_two_first_reads_at_once_keep_both_days_cached(frozen) -> None:
     """A second first load must not replace the cache the first read is filling."""
-    api = IndraApi(email="x@example.invalid", jwt_token="t")
+    api = IndraApi(offline_session(), "x@example.invalid", jwt_token="t")
     store = _SlowStore()
     with mock_api(get_daily_report={"side_effect": _daily}):
         reports = EnergyReports(frozen, api, store)
