@@ -1,5 +1,6 @@
 """Tests for reading Indra's daily and monthly energy reports."""
 
+import asyncio
 from datetime import date, timedelta
 
 import pytest
@@ -166,3 +167,38 @@ async def test_monthly_energy_comes_from_the_monthly_report(frozen) -> None:
         energy = await _reports(frozen).async_monthly_energy(date(2026, 2, 1))
 
     assert (energy, mocks["get_monthly_report"].call_args.args) == (411.49, (2026, 2))
+
+
+# Enough event-loop turns for a second reader to start while the first still loads.
+LOAD_YIELDS = 10
+
+
+class _SlowStore:
+    """A Store whose load yields, as a real file read does, so two loads can overlap."""
+
+    def __init__(self) -> None:
+        self.saved: dict | None = None
+
+    async def async_load(self) -> dict | None:
+        # Like a file read: what is returned is what was there when the read began.
+        snapshot = self.saved
+        for _ in range(LOAD_YIELDS):
+            await asyncio.sleep(0)
+        return snapshot
+
+    async def async_save(self, data: dict) -> None:
+        self.saved = data
+
+
+async def test_two_first_reads_at_once_keep_both_days_cached(frozen) -> None:
+    """A second first load must not replace the cache the first read is filling."""
+    api = IndraApi(email="x@example.invalid", jwt_token="t")
+    store = _SlowStore()
+    with mock_api(get_daily_report={"side_effect": _daily}):
+        reports = EnergyReports(frozen, api, store)
+        await asyncio.gather(
+            reports.async_daily_energy(date(2026, 11, 1), date(2026, 11, 1)),
+            reports.async_daily_energy(date(2026, 11, 3), date(2026, 11, 3)),
+        )
+
+    assert set(store.saved["days"]) == {"2026-11-01", "2026-11-03"}
