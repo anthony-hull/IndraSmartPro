@@ -221,6 +221,22 @@ async def test_removing_entry_deletes_its_baselines(
         await hass.config_entries.async_remove(config_entry.entry_id)
         await hass.async_block_till_done()
     assert key not in hass_storage
+
+
+async def test_removing_entry_deletes_its_session_and_report_caches(
+    hass: HomeAssistant, config_entry, hass_storage
+) -> None:
+    keys = [f"{cache}.{config_entry.entry_id}" for cache in LEGACY_CACHE_KEYS]
+    for key in keys:
+        hass_storage[key] = {"version": 1, "key": key, "data": {}}
+    with mock_api():
+        await _setup(hass, config_entry)
+        await hass.config_entries.async_remove(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert not set(keys) & set(hass_storage)
+
+
 async def test_setup_removes_the_caches_all_accounts_used_to_share(
     hass: HomeAssistant, config_entry, hass_storage
 ) -> None:
