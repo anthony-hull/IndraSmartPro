@@ -324,6 +324,24 @@ async def test_reconfigure_form_starts_at_the_accounts_email(
     assert suggested == fixtures.EMAIL
 
 
+async def test_reconfigure_accepts_the_accounts_email_in_another_case(
+    hass: HomeAssistant, config_entry
+) -> None:
+    """Email addresses are not case-sensitive, so this is still the same account."""
+    config_entry.add_to_hass(hass)
+    with login() as mocks, mock_api():
+        result = await config_entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"email": f"  {fixtures.EMAIL.upper()} "}
+        )
+        assert result["step_id"] == "verify"
+        result = await _press_submit(hass, result)
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    mocks["request_magic_link"].assert_called_once()
+    assert config_entry.data["email"] == fixtures.EMAIL
+
+
 async def test_reconfigure_with_another_email_aborts_without_sending_a_link(
     hass: HomeAssistant, config_entry
 ) -> None:
