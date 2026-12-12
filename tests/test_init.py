@@ -29,6 +29,8 @@ CABLE = "binary_sensor.indra_smart_pro_cable_connected"
 SOLAR = "switch.indra_smart_pro_solar_matching"
 # The cache files every account shared before each got its own.
 LEGACY_CACHE_KEYS = ("indra_sessions", "indra_daily_reports")
+# Every cache an account has its own copy of.
+ENTRY_CACHE_KEYS = (*LEGACY_CACHE_KEYS, "indra_session_energy")
 
 
 async def _setup(hass: HomeAssistant, entry) -> None:
@@ -223,10 +225,10 @@ async def test_removing_entry_deletes_its_baselines(
     assert key not in hass_storage
 
 
-async def test_removing_entry_deletes_its_session_and_report_caches(
+async def test_removing_entry_deletes_its_caches(
     hass: HomeAssistant, config_entry, hass_storage
 ) -> None:
-    keys = [f"{cache}.{config_entry.entry_id}" for cache in LEGACY_CACHE_KEYS]
+    keys = [f"{cache}.{config_entry.entry_id}" for cache in ENTRY_CACHE_KEYS]
     for key in keys:
         hass_storage[key] = {"version": 1, "key": key, "data": {}}
     with mock_api():

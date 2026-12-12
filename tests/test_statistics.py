@@ -26,13 +26,13 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 
 from custom_components.indra.api import IndraApiError, IndraAuthError
 from custom_components.indra.const import DOMAIN
+from custom_components.indra.session_energy import hourly_energy
 from custom_components.indra.sessions import ChargingSession
 from custom_components.indra.statistics import (
     SERVICE_IMPORT_STATISTICS,
     STATISTIC_NAME,
     async_register_statistics_services,
     cumulative_rows,
-    hourly_energy,
     scale_to_daily_reports,
     statistic_id_for,
 )
@@ -465,18 +465,21 @@ async def test_an_import_writes_nothing_before_its_window(london, config_entry) 
 async def test_hours_that_lost_their_energy_are_rewritten_on_reimport(
     london, config_entry
 ) -> None:
-    """Telemetry that arrives later moves energy out of the start hour."""
-    records = [_record(_uid(1), "2026-12-01T18:05:00Z", "2026-12-02T06:00:00Z", kwh=6)]
+    """Telemetry that arrives later moves energy out of the start hour.
+
+    The session ended less than a day ago, so it can still be revised.
+    """
+    records = [_record(_uid(1), "2026-12-05T08:05:00Z", "2026-12-05T18:00:00Z", kwh=6)]
     api = FakeHistoryApi(records)
     with mock_api(**api.overrides()):
         await _setup(london, config_entry)
         await _import(london)
-        api.telemetry = {_uid(1): [{"time": "2026-12-02T00:30:00Z", "powerKw": 3}]}
+        api.telemetry[_uid(1)] = [{"time": "2026-12-05T14:30:00Z", "powerKw": 3}]
         await _import(london)
 
     assert _hours_and_sums(await _rows(london)) == [
-        (datetime(2026, 12, 1, 18, tzinfo=UTC), pytest.approx(0)),
-        (datetime(2026, 12, 2, 0, tzinfo=UTC), pytest.approx(6)),
+        (datetime(2026, 12, 5, 8, tzinfo=UTC), pytest.approx(0)),
+        (datetime(2026, 12, 5, 14, tzinfo=UTC), pytest.approx(6)),
     ]
 
 
@@ -484,18 +487,18 @@ async def test_a_later_start_continues_from_a_previous_sum_of_zero(
     london, config_entry
 ) -> None:
     """A rewritten hour can hold a sum of 0, which is a sum, not a missing one."""
-    records = [_record(_uid(1), "2026-12-01T18:05:00Z", "2026-12-02T06:00:00Z", kwh=6)]
+    records = [_record(_uid(1), "2026-12-04T18:05:00Z", "2026-12-05T18:00:00Z", kwh=6)]
     api = FakeHistoryApi(records)
     with mock_api(**api.overrides()):
         await _setup(london, config_entry)
         await _import(london)
-        api.telemetry = {_uid(1): [{"time": "2026-12-02T00:30:00Z", "powerKw": 3}]}
+        api.telemetry[_uid(1)] = [{"time": "2026-12-05T00:30:00Z", "powerKw": 3}]
         await _import(london)
-        await _import(london, start_date="2026-12-02")
+        await _import(london, start_date="2026-12-05")
 
     assert _hours_and_sums(await _rows(london)) == [
-        (datetime(2026, 12, 1, 18, tzinfo=UTC), pytest.approx(0)),
-        (datetime(2026, 12, 2, 0, tzinfo=UTC), pytest.approx(6)),
+        (datetime(2026, 12, 4, 18, tzinfo=UTC), pytest.approx(0)),
+        (datetime(2026, 12, 5, 0, tzinfo=UTC), pytest.approx(6)),
     ]
 
 
@@ -802,6 +805,60 @@ async def test_an_import_reads_each_months_index_once(london, config_entry) -> N
 
     months = _index_months(mocks)
     assert months == _months_from((2024, 11), (2026, 12))
+
+
+# -- caching each session's hours ----------------------------------------------------
+
+# Ended 5 days before NOW, so final; and 10 hours before, so still revisable.
+FINAL = _record(_uid(1), "2026-12-01T20:00:00Z", "2026-12-01T22:00:00Z", kwh=5)
+RECENT = _record(_uid(2), "2026-12-06T01:00:00Z", "2026-12-06T02:00:00Z", kwh=2)
+
+
+def _telemetry_ids(mocks) -> list[str]:
+    return [call.args[0] for call in mocks["get_transaction_telemetry"].call_args_list]
+
+
+async def test_a_reimport_reads_telemetry_only_for_sessions_that_can_still_change(
+    london, config_entry
+) -> None:
+    with mock_api(**FakeHistoryApi([FINAL, RECENT]).overrides()) as mocks:
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-12-01")
+        mocks["get_transaction_telemetry"].reset_mock()
+        await _import(london, start_date="2026-12-01")
+
+    assert _telemetry_ids(mocks) == [_uid(2)]
+
+
+async def test_a_final_sessions_hours_are_remembered_across_a_restart(
+    london, config_entry
+) -> None:
+    with mock_api(**FakeHistoryApi([FINAL]).overrides()) as mocks:
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-12-01")
+        assert await london.config_entries.async_reload(config_entry.entry_id)
+        await london.async_block_till_done()
+        mocks["get_transaction_telemetry"].reset_mock()
+        await _import(london, start_date="2026-12-01")
+
+    assert _telemetry_ids(mocks) == []
+    assert [row["sum"] for row in await _rows(london)] == [pytest.approx(5)]
+
+
+async def test_telemetry_that_arrives_after_a_session_is_final_is_not_read(
+    london, config_entry
+) -> None:
+    """The cost of the cache: a final session's hours are not worked out again."""
+    api = FakeHistoryApi([FINAL])
+    with mock_api(**api.overrides()):
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-12-01")
+        api.telemetry[_uid(1)] = [{"time": "2026-12-01T21:30:00Z", "powerKw": 3}]
+        await _import(london, start_date="2026-12-01")
+
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 12, 1, 20, tzinfo=UTC), pytest.approx(5))
+    ]
 
 
 # -- agreeing with Indra's daily reports -------------------------------------------
