@@ -40,6 +40,7 @@ This integration brings your Indra charger into Home Assistant for local monitor
 - **Charging Schedule** - Active schedule name with start/end times, days, and target as attributes
 - **Energy this month**: kWh charged in sessions that started this calendar month (Home Assistant's time zone). Resets on the 1st, so it works as a monthly total in statistics. Attributes: `session_count`, `energy_kwh_by_charge_owner`.
 - **Energy last month**: the same total for the previous calendar month.
+- **Report energy this month** and **Report energy last month**: the account's total from Indra's monthly report. The report counts energy on the day it was delivered, so a session that runs past midnight on the last day of a month is split between the two months; the attribute `counts_energy_by: delivery_day` says so. These figures differ from the session-based ones above whenever a session crosses a month boundary. They cover the whole account, so with more than one charger they appear on one charger only (the one with the lowest ID). Unknown if Indra has no report for the month, and unavailable while the report cannot be read; the session-based sensors stay available then.
 
 ### Binary Sensors
 - **Charging** - Whether the charger is actively charging
@@ -103,12 +104,13 @@ All data comes from Indra's cloud, not from the charger on your network. Home As
 Deleting the integration removes its devices and entities. These stay behind:
 
 - **`.storage/indra_sessions`**: the cached charging history (finished sessions, so they are not downloaded again).
+- **`.storage/indra_daily_reports`**: the cached daily energy reports the statistics import scales to.
 - **`.storage/indra_session_baselines`**: the energy reading at plug-in, used for **Current Session Energy**.
 - **Imported statistics** (`indra:charging_energy_<charger id>`), and their place in the Energy dashboard.
 
 They do no harm and are reused if you set the integration up again. To get rid of them:
 
-- Stop Home Assistant, delete the two files from `config/.storage/`, then start it again.
+- Stop Home Assistant, delete the three files from `config/.storage/`, then start it again.
 - Remove the statistic from **Settings** → **Dashboards** → **Energy** if you added it there. Then open **Developer Tools** → **Statistics**, search for `indra:charging_energy`, and delete it if Home Assistant offers a fix for it. If it does not, the recorder's `recorder/clear_statistics` WebSocket command removes a statistic by id.
 
 ## Use cases
@@ -145,7 +147,7 @@ response_variable: february
 
 A session belongs to the day and month it started, and its energy is counted whole. Indra reports each session's total, not how much was charged on each day, so a session that runs past midnight or into the next month is not split.
 
-Monthly totals and this action read Indra's session history. Finished sessions are stored locally and not downloaded again. The monthly sensors update every 30 minutes.
+Monthly totals and this action read Indra's session history. Finished sessions are stored locally and not downloaded again. The monthly sensors, including the report ones, update every 30 minutes.
 
 ### `indra.import_statistics`
 
@@ -163,6 +165,8 @@ data:
 ```
 
 Each session's energy is counted in the hour it started. If Indra has power readings for the session, the energy is split across the hours in proportion to the power drawn in each. It is never spread evenly over the time the car was plugged in, because a session can stay open for weeks.
+
+Each day's total then comes from Indra's daily report, which counts energy on the day it was delivered. The hours on that day keep their shape but are scaled so they add up to the report. A day with report energy but no session goes into the hour holding noon. A day Indra has no report for keeps the session figures. Today is left unscaled until a later import, because its report is still growing. Past days' reports are stored locally, so a second import only downloads the last two days again. With more than one charger on the account, every charger's hours on a day are scaled by the same factor, and report energy on a day with no session is left out because it cannot be given to one charger.
 
 An import covers the hours from its start date on. A session that started up to 31 days before that date still counts for the hours it drew power inside the import. Energy drawn before the start date is not imported. Sessions still in progress are skipped and picked up by the next import. Running the import again, from the same or a later date, gives the same figures and does not count anything twice. If Indra's power readings for a session change between imports, the hours are moved to match.
 
