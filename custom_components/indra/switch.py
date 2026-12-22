@@ -14,7 +14,7 @@ from .command_services import async_run_with_token_refresh
 from .const import DOMAIN
 from .coordinator import IndraDataUpdateCoordinator
 from .data import IndraConfigEntry
-from .entity import IndraEntity
+from .entity import IndraEntity, async_add_charger_entities
 
 # Each switch sends a command to the charger; send them one at a time.
 PARALLEL_UPDATES = 1
@@ -27,10 +27,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up Indra switches from a config entry."""
     coordinator = entry.runtime_data.coordinator
-    async_add_entities(
-        switch_class(coordinator, device_uid)
-        for device_uid in coordinator.data.get("devices", {})
-        for switch_class in (IndraBoostSwitch, IndraLockSwitch, IndraSolarSwitch)
+    async_add_charger_entities(
+        entry,
+        async_add_entities,
+        lambda device_uid: (
+            switch_class(coordinator, device_uid)
+            for switch_class in (IndraBoostSwitch, IndraLockSwitch, IndraSolarSwitch)
+        ),
     )
 
 
