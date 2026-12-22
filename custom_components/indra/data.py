@@ -7,6 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from .coordinator import IndraDataUpdateCoordinator
 from .history_coordinator import IndraHistoryCoordinator
 from .reports import EnergyReports
+from .session_energy import SessionEnergy
 from .sessions import SessionHistory
 
 
@@ -18,6 +19,7 @@ class IndraRuntimeData:
     history: SessionHistory
     history_coordinator: IndraHistoryCoordinator
     reports: EnergyReports
+    session_energy: SessionEnergy
 
 
 type IndraConfigEntry = ConfigEntry[IndraRuntimeData]

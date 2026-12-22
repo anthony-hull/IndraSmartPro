@@ -5,6 +5,7 @@ import math
 from functools import partial
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
@@ -15,7 +16,7 @@ from homeassistant.components.recorder.statistics import (
     statistics_during_period,
 )
 from homeassistant.components.recorder.util import get_instance
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -23,18 +24,15 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
-from custom_components.indra.api import IndraApiError
+from custom_components.indra.api import IndraApiError, IndraAuthError
 from custom_components.indra.const import DOMAIN
+from custom_components.indra.session_energy import hourly_energy
 from custom_components.indra.sessions import ChargingSession
 from custom_components.indra.statistics import (
-    EARLIEST_START_DATE,
-    MAX_IMPORT_MONTHS,
     SERVICE_IMPORT_STATISTICS,
     STATISTIC_NAME,
     async_register_statistics_services,
     cumulative_rows,
-    default_start_date,
-    hourly_energy,
     scale_to_daily_reports,
     statistic_id_for,
 )
@@ -42,6 +40,7 @@ from custom_components.indra.statistics import (
 from . import fixtures
 from .conftest import mock_api
 from .errors import assert_translated
+from .session_fakes import MIXED_CASE_UID, devices_listing
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sessions.jsonl"
 RECORDS = [json.loads(line) for line in FIXTURE.read_text().splitlines()]
@@ -241,18 +240,6 @@ def test_every_charger_on_a_reported_day_is_scaled_by_the_same_factor() -> None:
 
 def test_report_only_days_are_left_out_without_a_single_charger() -> None:
     assert scale_to_daily_reports({}, {date(2026, 12, 1): 8.0}, charger_uid=None) == {}
-
-
-@pytest.mark.parametrize(
-    ("today", "expected"),
-    [
-        (date(2026, 12, 6), EARLIEST_START_DATE),
-        (date(2028, 6, 15), date(2025, 7, 1)),
-    ],
-)
-def test_default_start_date_looks_back_at_most_max_import_months(today, expected) -> None:
-    assert MAX_IMPORT_MONTHS == 36
-    assert default_start_date(today) == expected
 
 
 # -- the import_statistics action -------------------------------------------------
@@ -478,18 +465,21 @@ async def test_an_import_writes_nothing_before_its_window(london, config_entry) 
 async def test_hours_that_lost_their_energy_are_rewritten_on_reimport(
     london, config_entry
 ) -> None:
-    """Telemetry that arrives later moves energy out of the start hour."""
-    records = [_record(_uid(1), "2026-12-01T18:05:00Z", "2026-12-02T06:00:00Z", kwh=6)]
+    """Telemetry that arrives later moves energy out of the start hour.
+
+    The session ended less than a day ago, so it can still be revised.
+    """
+    records = [_record(_uid(1), "2026-12-05T08:05:00Z", "2026-12-05T18:00:00Z", kwh=6)]
     api = FakeHistoryApi(records)
     with mock_api(**api.overrides()):
         await _setup(london, config_entry)
         await _import(london)
-        api.telemetry = {_uid(1): [{"time": "2026-12-02T00:30:00Z", "powerKw": 3}]}
+        api.telemetry[_uid(1)] = [{"time": "2026-12-05T14:30:00Z", "powerKw": 3}]
         await _import(london)
 
     assert _hours_and_sums(await _rows(london)) == [
-        (datetime(2026, 12, 1, 18, tzinfo=UTC), pytest.approx(0)),
-        (datetime(2026, 12, 2, 0, tzinfo=UTC), pytest.approx(6)),
+        (datetime(2026, 12, 5, 8, tzinfo=UTC), pytest.approx(0)),
+        (datetime(2026, 12, 5, 14, tzinfo=UTC), pytest.approx(6)),
     ]
 
 
@@ -497,18 +487,18 @@ async def test_a_later_start_continues_from_a_previous_sum_of_zero(
     london, config_entry
 ) -> None:
     """A rewritten hour can hold a sum of 0, which is a sum, not a missing one."""
-    records = [_record(_uid(1), "2026-12-01T18:05:00Z", "2026-12-02T06:00:00Z", kwh=6)]
+    records = [_record(_uid(1), "2026-12-04T18:05:00Z", "2026-12-05T18:00:00Z", kwh=6)]
     api = FakeHistoryApi(records)
     with mock_api(**api.overrides()):
         await _setup(london, config_entry)
         await _import(london)
-        api.telemetry = {_uid(1): [{"time": "2026-12-02T00:30:00Z", "powerKw": 3}]}
+        api.telemetry[_uid(1)] = [{"time": "2026-12-05T00:30:00Z", "powerKw": 3}]
         await _import(london)
-        await _import(london, start_date="2026-12-02")
+        await _import(london, start_date="2026-12-05")
 
     assert _hours_and_sums(await _rows(london)) == [
-        (datetime(2026, 12, 1, 18, tzinfo=UTC), pytest.approx(0)),
-        (datetime(2026, 12, 2, 0, tzinfo=UTC), pytest.approx(6)),
+        (datetime(2026, 12, 4, 18, tzinfo=UTC), pytest.approx(0)),
+        (datetime(2026, 12, 5, 0, tzinfo=UTC), pytest.approx(6)),
     ]
 
 
@@ -550,21 +540,127 @@ async def test_a_start_date_of_today_is_allowed(london, config_entry) -> None:
     assert [row["sum"] for row in await _rows(london)] == [3]
 
 
-async def test_the_default_start_reads_the_index_back_to_the_earliest_month(
+def _index_months(mocks) -> list[tuple[int, int]]:
+    return [call.args for call in mocks["get_transaction_index"].call_args_list]
+
+
+def _months_from(first: tuple[int, int], last: tuple[int, int]) -> list[tuple[int, int]]:
+    """Every (year, month) from ``first`` to ``last``, inclusive."""
+    months, (year, month) = [], first
+    while (year, month) <= last:
+        months.append((year, month))
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return months
+
+
+# The account's first session, in March 2024.
+FIRST_SESSION = _record(_uid(1), "2024-03-10T20:00:00Z", "2024-03-10T22:00:00Z", kwh=7.5)
+
+
+async def _default_imports(
+    hass: HomeAssistant, entry: MockConfigEntry, api: FakeHistoryApi, times: int
+):
+    """Index months the last of ``times`` default imports read."""
+    with mock_api(**api.overrides()) as mocks:
+        await _setup(hass, entry)
+        for _ in range(times):
+            # Setup and earlier imports read months too; count only the last import.
+            mocks["get_transaction_index"].reset_mock()
+            await _import(hass)
+    return _index_months(mocks)
+
+
+async def test_without_sessions_a_default_import_walks_the_index_from_indras_founding(
     london, config_entry
 ) -> None:
-    api = FakeHistoryApi([])
-    with mock_api(**api.overrides()) as mocks:
+    """Indra was incorporated on 2013-10-21, so the walk starts in October 2013."""
+    months = await _default_imports(london, config_entry, FakeHistoryApi([]), times=1)
+
+    assert (months[0], months[-1]) == ((2013, 10), (2026, 12))
+    assert await _rows(london) == []
+
+
+async def test_a_default_import_walks_only_until_the_first_month_with_sessions(
+    london, config_entry
+) -> None:
+    """Months before 2024 are read once, by the walk, and not again by the import."""
+    months = await _default_imports(
+        london, config_entry, FakeHistoryApi([FIRST_SESSION]), times=1
+    )
+
+    assert [m for m in months if m < (2024, 1)] == _months_from((2013, 10), (2023, 12))
+    assert [row["sum"] for row in await _rows(london)] == [pytest.approx(7.5)]
+
+
+async def test_a_second_default_import_does_not_walk_the_index_again(
+    london, config_entry
+) -> None:
+    """It starts at March 2024; a session lookback before that is January."""
+    months = await _default_imports(
+        london, config_entry, FakeHistoryApi([FIRST_SESSION]), times=2
+    )
+
+    assert min(months) == (2024, 1)
+
+
+async def test_the_first_month_with_sessions_is_remembered_across_a_restart(
+    london, config_entry
+) -> None:
+    with mock_api(**FakeHistoryApi([FIRST_SESSION]).overrides()) as mocks:
         await _setup(london, config_entry)
-        # Setup reads recent months for the monthly sensors; count only the import.
+        await _import(london)
+        assert await london.config_entries.async_reload(config_entry.entry_id)
+        await london.async_block_till_done()
         mocks["get_transaction_index"].reset_mock()
         await _import(london)
 
-    months = [call.args for call in mocks["get_transaction_index"].call_args_list]
-    # 2024-01-01 is the floor; sessions from the month before it may still
-    # have drawn power inside the window.
-    assert (months[0], months[-1]) == ((2023, 11), (2026, 12))
-    assert await _rows(london) == []
+    assert min(_index_months(mocks)) == (2024, 1)
+
+
+async def test_with_no_sessions_yet_the_next_walk_resumes_from_this_month(
+    london, config_entry
+) -> None:
+    """The walk reached December 2026; the import reads a lookback before it."""
+    months = await _default_imports(london, config_entry, FakeHistoryApi([]), times=2)
+
+    assert min(months) == (2026, 10)
+
+
+async def test_a_first_session_after_an_empty_walk_is_still_imported(
+    london, config_entry
+) -> None:
+    api = FakeHistoryApi([])
+    with mock_api(**api.overrides()):
+        await _setup(london, config_entry)
+        await _import(london)
+        api.records[_uid(1)] = _record(
+            _uid(1), "2026-12-03T20:00:00Z", "2026-12-03T21:00:00Z", kwh=4
+        )
+        await _import(london)
+
+    assert [row["sum"] for row in await _rows(london)] == [pytest.approx(4)]
+
+
+async def test_a_walk_cut_short_by_an_api_error_resumes_where_it_stopped(
+    london, config_entry
+) -> None:
+    api = FakeHistoryApi([FIRST_SESSION])
+    failing_month = (2019, 6)
+
+    def index(year: int, month: int) -> list[dict]:
+        if (year, month) == failing_month:
+            raise IndraApiError("timed out")
+        return api.index(year, month)
+
+    with mock_api(**api.overrides(get_transaction_index={"side_effect": index})) as mocks:
+        await _setup(london, config_entry)
+        with pytest.raises(HomeAssistantError):
+            await _import(london)
+        failing_month = None
+        mocks["get_transaction_index"].reset_mock()
+        await _import(london)
+
+    assert _index_months(mocks)[0] == (2019, 6)
 
 
 async def test_a_start_date_in_the_future_is_refused(london, config_entry) -> None:
@@ -633,6 +729,138 @@ async def test_sessions_without_a_device_are_not_imported(london, config_entry) 
     assert await _rows(london) == []
 
 
+# -- importing a month at a time ----------------------------------------------------
+
+
+async def test_months_written_before_an_api_error_are_kept(london, config_entry) -> None:
+    """November is written before December's telemetry fails; the action still fails."""
+    records = [
+        _record(_uid(1), "2026-11-10T20:00:00Z", "2026-11-10T21:00:00Z", kwh=5),
+        _record(_uid(2), "2026-12-02T20:00:00Z", "2026-12-02T21:00:00Z", kwh=3),
+    ]
+
+    def telemetry(session_id: str) -> list:
+        if session_id == _uid(2):
+            raise IndraApiError("timed out")
+        return []
+
+    failing = {"side_effect": telemetry}
+    with mock_api(**FakeHistoryApi(records).overrides(get_transaction_telemetry=failing)):
+        await _setup(london, config_entry)
+        with pytest.raises(HomeAssistantError) as err:
+            await _import(london, start_date="2026-11-01")
+        await async_wait_recording_done(london)
+
+    assert_translated(err.value, "statistics_api_error")
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 11, 10, 20, tzinfo=UTC), pytest.approx(5))
+    ]
+
+
+async def test_a_session_across_a_month_boundary_puts_its_hours_in_each_month(
+    london, config_entry
+) -> None:
+    records = [_record(_uid(1), "2026-11-30T23:30:00Z", "2026-12-01T02:00:00Z", kwh=4)]
+    telemetry = {
+        _uid(1): [
+            {"time": "2026-11-30T23:45:00Z", "powerKw": 2},
+            {"time": "2026-12-01T00:30:00Z", "powerKw": 2},
+        ]
+    }
+
+    rows = await _import_and_read(
+        london, config_entry, FakeHistoryApi(records, telemetry), start_date="2026-11-01"
+    )
+
+    assert rows == [
+        (datetime(2026, 11, 30, 23, tzinfo=UTC), pytest.approx(2)),
+        (datetime(2026, 12, 1, 0, tzinfo=UTC), pytest.approx(4)),
+    ]
+
+
+async def test_an_hour_whose_energy_moved_to_the_next_month_is_rewritten(
+    london, config_entry
+) -> None:
+    """Telemetry that arrives later can move a session's energy into the next month."""
+    # Still being revised: it ended less than a day ago.
+    records = [_record(_uid(1), "2026-11-30T18:05:00Z", "2026-12-05T18:00:00Z", kwh=6)]
+    api = FakeHistoryApi(records)
+    with mock_api(**api.overrides()):
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-11-01")
+        api.telemetry[_uid(1)] = [{"time": "2026-12-01T00:30:00Z", "powerKw": 3}]
+        await _import(london, start_date="2026-11-01")
+
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 11, 30, 18, tzinfo=UTC), pytest.approx(0)),
+        (datetime(2026, 12, 1, 0, tzinfo=UTC), pytest.approx(6)),
+    ]
+
+
+async def test_an_import_reads_each_months_index_once(london, config_entry) -> None:
+    with mock_api(**FakeHistoryApi(RECORDS).overrides()) as mocks:
+        await _setup(london, config_entry)
+        mocks["get_transaction_index"].reset_mock()
+        await _import(london, start_date="2025-01-01")
+
+    months = _index_months(mocks)
+    assert months == _months_from((2024, 11), (2026, 12))
+
+
+# -- caching each session's hours ----------------------------------------------------
+
+# Ended 5 days before NOW, so final; and 10 hours before, so still revisable.
+FINAL = _record(_uid(1), "2026-12-01T20:00:00Z", "2026-12-01T22:00:00Z", kwh=5)
+RECENT = _record(_uid(2), "2026-12-06T01:00:00Z", "2026-12-06T02:00:00Z", kwh=2)
+
+
+def _telemetry_ids(mocks) -> list[str]:
+    return [call.args[0] for call in mocks["get_transaction_telemetry"].call_args_list]
+
+
+async def test_a_reimport_reads_telemetry_only_for_sessions_that_can_still_change(
+    london, config_entry
+) -> None:
+    with mock_api(**FakeHistoryApi([FINAL, RECENT]).overrides()) as mocks:
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-12-01")
+        mocks["get_transaction_telemetry"].reset_mock()
+        await _import(london, start_date="2026-12-01")
+
+    assert _telemetry_ids(mocks) == [_uid(2)]
+
+
+async def test_a_final_sessions_hours_are_remembered_across_a_restart(
+    london, config_entry
+) -> None:
+    with mock_api(**FakeHistoryApi([FINAL]).overrides()) as mocks:
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-12-01")
+        assert await london.config_entries.async_reload(config_entry.entry_id)
+        await london.async_block_till_done()
+        mocks["get_transaction_telemetry"].reset_mock()
+        await _import(london, start_date="2026-12-01")
+
+    assert _telemetry_ids(mocks) == []
+    assert [row["sum"] for row in await _rows(london)] == [pytest.approx(5)]
+
+
+async def test_telemetry_that_arrives_after_a_session_is_final_is_not_read(
+    london, config_entry
+) -> None:
+    """The cost of the cache: a final session's hours are not worked out again."""
+    api = FakeHistoryApi([FINAL])
+    with mock_api(**api.overrides()):
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-12-01")
+        api.telemetry[_uid(1)] = [{"time": "2026-12-01T21:30:00Z", "powerKw": 3}]
+        await _import(london, start_date="2026-12-01")
+
+    assert _hours_and_sums(await _rows(london)) == [
+        (datetime(2026, 12, 1, 20, tzinfo=UTC), pytest.approx(5))
+    ]
+
+
 # -- agreeing with Indra's daily reports -------------------------------------------
 
 
@@ -679,10 +907,19 @@ async def test_a_day_without_a_report_keeps_its_session_hours(london, config_ent
 async def _noon_rows(
     hass: HomeAssistant, entry: MockConfigEntry, day: date, kwh: float
 ) -> list[tuple[datetime, float]]:
-    """Rows on the account's only charger after importing a report-only day."""
-    with mock_api(**FakeHistoryApi([], daily_kwh={day: kwh}).overrides()):
+    """Rows on the account's only charger for a reported day with no session hours.
+
+    A session on another charger runs into ``day`` from the evening before,
+    so the day's report is read, but puts its energy in its start hour.
+    """
+    evening_before = datetime.combine(day, datetime.min.time(), UTC) - timedelta(hours=2)
+    session = _record(
+        _uid(1), evening_before.isoformat(), (evening_before + timedelta(hours=7)).isoformat()
+    )
+    api = FakeHistoryApi([session], daily_kwh={day: kwh})
+    with mock_api(**api.overrides()):
         await _setup(hass, entry)
-        await _import(hass, start_date=day.isoformat())
+        await _import(hass, start_date=(day - timedelta(days=1)).isoformat())
     return _hours_and_sums(await _rows(hass, statistic_id_for(fixtures.DEVICE_UID)))
 
 
@@ -693,6 +930,25 @@ async def test_report_energy_on_a_day_without_sessions_goes_to_local_noon(
     rows = await _noon_rows(london, config_entry, date(2026, 7, 15), 5.5)
 
     assert rows == [(datetime(2026, 7, 15, 11, tzinfo=UTC), pytest.approx(5.5))]
+
+
+async def test_report_only_days_join_a_charger_whose_id_indra_spells_in_another_case(
+    london, config_entry
+) -> None:
+    """Sessions say the uid in capitals while the devices list says it in lowercase."""
+    # The session runs into the 15th, so that day's report is read.
+    record = _record("s1", "2026-07-14T20:00:00Z", "2026-07-15T05:00:00Z", kwh=4.0)
+    record["deviceUId"] = MIXED_CASE_UID.upper()
+    report_only_day = date(2026, 7, 15)
+    api = FakeHistoryApi([record], daily_kwh={report_only_day: 5.5})
+    devices = {"return_value": devices_listing(MIXED_CASE_UID)}
+    with mock_api(**api.overrides(get_devices=devices)):
+        await _setup(london, config_entry)
+        await _import(london, start_date="2026-07-14")
+
+    rows = await _rows(london, statistic_id_for(MIXED_CASE_UID))
+
+    assert rows[-1]["sum"] == pytest.approx(9.5)
 
 
 async def test_noon_on_the_spring_clock_change_is_still_local_noon(
@@ -740,12 +996,39 @@ async def test_a_later_start_with_reports_matches_a_full_import(
     assert _hours_and_sums(partial) == _hours_and_sums(full)
 
 
+async def test_reports_are_read_only_for_days_a_finished_session_overlapped(
+    london, config_entry
+) -> None:
+    """Energy counts on the day it was delivered, so a session past midnight needs both days.
+
+    Today (6 Dec) is never read, even though a finished session overlapped it.
+    """
+    records = [
+        _record(_uid(1), "2026-11-30T23:30:00Z", "2026-12-02T01:00:00Z"),
+        _record(_uid(2), "2026-12-04T10:00:00Z", "2026-12-04T11:00:00Z"),
+        _record(_uid(3), "2026-12-05T22:00:00Z", "2026-12-06T02:00:00Z"),
+        _record(_uid(4), "2026-12-03T10:00:00Z", None),
+    ]
+    with mock_api(**FakeHistoryApi(records).overrides()) as mocks:
+        await _setup(london, config_entry)
+        mocks["get_daily_report"].reset_mock()
+        await _import(london, start_date="2026-11-28")
+
+    fetched = [call.args[0] for call in mocks["get_daily_report"].call_args_list]
+    assert fetched == [
+        date(2026, 11, 30), date(2026, 12, 1), date(2026, 12, 2),
+        date(2026, 12, 4), date(2026, 12, 5),
+    ]
+
+
 async def test_a_reimport_fetches_only_the_reports_that_can_still_change(
     london, config_entry
 ) -> None:
     """Today is 6 Dec: today is never read, and filed days before the 4th are cached."""
     filed = {date(2026, 11, 1) + timedelta(days=n): 1.0 for n in range(36)}
-    with mock_api(**FakeHistoryApi([], daily_kwh=filed).overrides()) as mocks:
+    # A car left plugged in all month, so every day's report is read.
+    plugged_in = _record(_uid(1), "2026-11-01T08:00:00Z", "2026-12-06T08:00:00Z")
+    with mock_api(**FakeHistoryApi([plugged_in], daily_kwh=filed).overrides()) as mocks:
         await _setup(london, config_entry)
         await _import(london, start_date="2026-11-01")
         mocks["get_daily_report"].reset_mock()
@@ -759,7 +1042,8 @@ async def test_a_malformed_daily_report_is_reported_as_an_error(
     london, config_entry
 ) -> None:
     broken = {"side_effect": lambda day: {"totals": {"energyKwh": "lots"}}}
-    with mock_api(**FakeHistoryApi([]).overrides(get_daily_report=broken)):
+    records = [_record(_uid(1), "2026-12-01T20:00:00Z", "2026-12-01T21:00:00Z")]
+    with mock_api(**FakeHistoryApi(records).overrides(get_daily_report=broken)):
         await _setup(london, config_entry)
         with pytest.raises(HomeAssistantError) as err:
             await _import(london, start_date="2026-12-01")
@@ -840,3 +1124,67 @@ def test_the_fixture_has_no_session_without_an_end() -> None:
 
 def test_the_fixture_holds_one_device() -> None:
     assert {record["deviceUId"] for record in RECORDS} == {DEVICE_UID}
+
+
+def test_the_statistic_id_is_lowercase_whatever_case_indra_sends() -> None:
+    assert statistic_id_for("3F1C2A9E-0000-4000-8000-00000000D001") == (
+        "indra:charging_energy_3f1c2a9e_0000_4000_8000_00000000d001"
+    )
+
+
+async def test_an_explicit_start_date_before_2024_is_read_as_given(london, config_entry) -> None:
+    """Nothing shows Indra keeps no history before 2024, so an asked-for date is honoured."""
+    fake = FakeHistoryApi([])
+    with mock_api(**fake.overrides()) as mocks:
+        await _setup(london, config_entry)
+        await _import(london, start_date="2023-03-01")
+
+    months = {call.args[:2] for call in mocks["get_transaction_index"].call_args_list}
+    # 2023-03-01, less the 31-day session lookback and the 1-day index margin.
+    assert min(months) == (2023, 1)
+
+
+async def test_a_rejected_token_is_renewed_and_the_import_retried(london, config_entry) -> None:
+    fake = FakeHistoryApi([])
+    with mock_api(**fake.overrides()):
+        await _setup(london, config_entry)
+        with (
+            patch.object(
+                config_entry.runtime_data.history,
+                "async_get_sessions",
+                side_effect=[IndraAuthError("expired"), []],
+            ) as reads,
+            patch.object(
+                config_entry.runtime_data.coordinator,
+                "async_refresh_rejected_token",
+                return_value=True,
+            ),
+        ):
+            # One month, so the sessions are read once per attempt.
+            await _import(london, start_date="2026-12-01")
+
+    assert reads.await_count == 2
+
+
+async def test_a_token_indra_will_not_renew_asks_to_log_in_again(london, config_entry) -> None:
+    fake = FakeHistoryApi([])
+    with mock_api(**fake.overrides()):
+        await _setup(london, config_entry)
+        with (
+            patch.object(
+                config_entry.runtime_data.history,
+                "async_get_sessions",
+                side_effect=IndraAuthError("expired"),
+            ),
+            patch.object(
+                config_entry.runtime_data.coordinator,
+                "async_refresh_rejected_token",
+                return_value=False,
+            ),
+            pytest.raises(HomeAssistantError) as err,
+        ):
+            await _import(london)
+        await london.async_block_till_done()
+
+    assert_translated(err.value, "statistics_auth_failed")
+    assert len(list(config_entry.async_get_active_flows(london, {SOURCE_REAUTH}))) == 1

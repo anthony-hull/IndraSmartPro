@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import date, timedelta
 from typing import Any
 
@@ -56,7 +56,8 @@ def report_energy_kwh(raw: Any) -> float | None:
     return energy
 
 
-def _days(first: date, last: date) -> Iterator[date]:
+def days_between(first: date, last: date) -> Iterator[date]:
+    """Every day from ``first`` to ``last``, inclusive."""
     day = first
     while day <= last:
         yield day
@@ -87,10 +88,8 @@ class EnergyReports:
         self._days: dict[str, float | None] | None = None
         self._load_lock = asyncio.Lock()
 
-    async def async_daily_energy(
-        self, first: date, last: date
-    ) -> dict[date, float | None]:
-        """Report energy for every day in [first, last]; None where Indra has none.
+    async def async_daily_energy(self, days: Iterable[date]) -> dict[date, float | None]:
+        """Report energy for each of ``days``; None where Indra has none.
 
         Lets IndraApiError from the API and ValueError from a malformed
         report propagate. Days read before a failure stay cached.
@@ -100,7 +99,7 @@ class EnergyReports:
         energy: dict[date, float | None] = {}
         fetched_final = False
         try:
-            for day in _days(first, last):
+            for day in days:
                 key = day.isoformat()
                 if key in cache:
                     energy[day] = cache[key]

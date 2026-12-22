@@ -187,7 +187,7 @@
       "fields": {
         "start_date": {
           "name": "Start date",
-          "description": "First day to import. Defaults to the start of the month 35 months ago, but never earlier than 1 January 2024."
+          "description": "First day to import. Defaults to the first month the account has charging sessions in, found once by searching forward from October 2013, when Indra was founded."
         },
         "config_entry_id": {
           "name": "Indra account",
@@ -276,6 +276,9 @@
     },
     "import_start_in_future": {
       "message": "The start date is in the future."
+    },
+    "statistics_auth_failed": {
+      "message": "Indra rejected the login. Follow the prompt to log in again, then retry."
     },
     "statistics_api_error": {
       "message": "Could not read charging history from Indra. Try again later."

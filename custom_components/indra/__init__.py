@@ -1,6 +1,7 @@
 """Indra EV Charger integration for Home Assistant."""
 
 import logging
+from typing import Any
 
 from homeassistant.const import CONF_EMAIL, Platform
 from homeassistant.core import HomeAssistant
@@ -26,6 +27,11 @@ from .reports import (
     EnergyReports,
 )
 from .services import async_setup_services
+from .session_energy import (
+    STORAGE_KEY as SESSION_ENERGY_STORAGE_KEY,
+    STORAGE_VERSION as SESSION_ENERGY_STORAGE_VERSION,
+    SessionEnergy,
+)
 from .sessions import (
     STORAGE_KEY as SESSIONS_STORAGE_KEY,
     STORAGE_VERSION as SESSIONS_STORAGE_VERSION,
@@ -40,6 +46,33 @@ HISTORY_FIRST_REFRESH_TASK = f"{DOMAIN} history first refresh"
 
 # Set up from the UI only; there is no YAML configuration.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+# (version, key) of the caches every account shared before each got its own.
+_SHARED_CACHES = (
+    (SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY),
+    (REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY),
+)
+# (version, key) of each cache that every account has its own copy of.
+_CACHES = (
+    *_SHARED_CACHES,
+    (SESSION_ENERGY_STORAGE_VERSION, SESSION_ENERGY_STORAGE_KEY),
+)
+
+
+def _entry_key(key: str, entry: IndraConfigEntry) -> str:
+    """Storage key for one account's copy of a cache."""
+    return f"{key}.{entry.entry_id}"
+
+
+async def _async_remove_shared_caches(hass: HomeAssistant) -> None:
+    """Delete the caches every account shared before each got its own.
+
+    Both are rebuilt from Indra, so nothing is lost; left alone they would
+    sit in .storage unread.
+    """
+    for version, key in _SHARED_CACHES:
+        await Store[dict[str, Any]](hass, version, key).async_remove()
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -93,11 +126,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
 
+    await _async_remove_shared_caches(hass)
     history = SessionHistory(
-        hass, api, Store(hass, SESSIONS_STORAGE_VERSION, SESSIONS_STORAGE_KEY)
+        hass,
+        api,
+        Store(hass, SESSIONS_STORAGE_VERSION, _entry_key(SESSIONS_STORAGE_KEY, entry)),
     )
     reports = EnergyReports(
-        hass, api, Store(hass, REPORTS_STORAGE_VERSION, REPORTS_STORAGE_KEY)
+        hass,
+        api,
+        Store(hass, REPORTS_STORAGE_VERSION, _entry_key(REPORTS_STORAGE_KEY, entry)),
+    )
+    session_energy = SessionEnergy(
+        hass,
+        api,
+        Store(
+            hass,
+            SESSION_ENERGY_STORAGE_VERSION,
+            _entry_key(SESSION_ENERGY_STORAGE_KEY, entry),
+        ),
     )
     history_coordinator = IndraHistoryCoordinator(hass, entry, history, reports)
     # The monthly totals are extras, and reading them takes one call per
@@ -112,6 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> boo
         history=history,
         history_coordinator=history_coordinator,
         reports=reports,
+        session_energy=session_energy,
     )
 
     # Listen for options updates
@@ -142,5 +190,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> bo
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: IndraConfigEntry) -> None:
-    """Delete the entry's saved session baselines when it is removed."""
+    """Delete the entry's session baselines and caches when it is removed."""
     await Store(hass, STORAGE_VERSION, storage_key(entry.entry_id)).async_remove()
+    for version, key in _CACHES:
+        await Store[dict[str, Any]](hass, version, _entry_key(key, entry)).async_remove()
+

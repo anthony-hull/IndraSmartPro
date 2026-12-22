@@ -501,3 +501,58 @@ async def test_cached_records_survive_an_unreadable_neighbour_and_a_new_save(
     fetched = [call.args[0] for call in api.get_transaction.call_args_list]
     saved = hass_storage[STORAGE_KEY]["data"]["sessions"]
     assert (fetched, saved) == ([_uid(3)], {_uid(2): cached, _uid(3): new})
+
+
+async def test_an_unreadable_session_still_in_progress_is_skipped(london) -> None:
+    """A charge in progress may not have its totals yet; it must not hide the rest."""
+    finished = _record(_uid(1), "2026-02-03T20:00:00Z", "2026-02-04T06:00:00Z")
+    charging = _record(_uid(2), "2026-02-05T20:00:00Z", "2026-02-06T06:00:00Z")
+    charging["end"] = None
+    charging["totals"] = None
+
+    sessions = await _history(london, _api(FakeIndex([finished, charging]))).async_get_sessions(
+        date(2026, 2, 1), date(2026, 2, 28)
+    )
+
+    assert [session.id for session in sessions] == [_uid(1)]
+
+
+async def test_an_unreadable_finished_session_is_still_refused(london) -> None:
+    broken = _record(_uid(1), "2026-02-03T20:00:00Z", "2026-02-04T06:00:00Z")
+    broken["totals"] = None
+
+    with pytest.raises(ValueError):
+        await _history(london, _api(FakeIndex([broken]))).async_get_sessions(
+            date(2026, 2, 1), date(2026, 2, 28)
+        )
+
+
+# -- the first month with sessions -----------------------------------------------
+
+
+async def test_the_earliest_session_day_is_the_day_before_the_first_listed_month(london) -> None:
+    """The index's dates can be a day off Home Assistant's, so allow one day before."""
+    records = [_record(_uid(1), "2025-03-10T20:00:00Z", "2025-03-10T22:00:00Z")]
+
+    day = await _history(london, _api(FakeIndex(records))).async_earliest_session_day(
+        date(2024, 11, 20), date(2026, 12, 6)
+    )
+
+    assert day == date(2025, 2, 28)
+
+
+async def test_an_unreadable_remembered_month_walks_from_the_start_again(
+    london, hass_storage
+) -> None:
+    hass_storage[STORAGE_KEY] = {
+        "version": STORAGE_VERSION,
+        "key": STORAGE_KEY,
+        "data": {"sessions": {}, "no_sessions_before": "last spring"},
+    }
+    api = _api(FakeIndex([]))
+
+    await _history(london, api).async_earliest_session_day(date(2026, 10, 2), date(2026, 12, 6))
+
+    assert [c.args for c in api.get_transaction_index.call_args_list] == [
+        (2026, 10), (2026, 11), (2026, 12)
+    ]
