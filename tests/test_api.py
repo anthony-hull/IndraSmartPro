@@ -128,6 +128,13 @@ def test_commands(stub):
     assert api.unlock_charger("d1") is False
 
 
+def test_a_command_rejected_with_401_is_an_auth_error(stub):
+    """An expired login must not look like a refused command."""
+    stub.routes[("PUT", "/lock/d1")] = (401, {})
+    with pytest.raises(IndraAuthError):
+        _api().lock_charger("d1")
+
+
 def test_auth_flow(stub):
     api = IndraApi("user@example.com", mobile_key="mk")
     assert api.validate_token() is False  # no token: no request made
@@ -200,16 +207,22 @@ def test_unanswered_request_times_out(black_hole, call):
 
 
 @pytest.mark.timeout(15)
-def test_unanswered_command_returns_false(black_hole):
+def test_unanswered_command_is_an_api_error_not_a_refusal(black_hole):
+    """A timed-out command may have been carried out, so it must not read as refused."""
     started = time.monotonic()
-    assert _api().start_boost("d1") is False
+    with pytest.raises(IndraApiError):
+        _api().start_boost("d1")
     assert time.monotonic() - started < 5
 
 
-def test_connection_refused_is_an_api_error(refused):
+@pytest.mark.parametrize(
+    "call",
+    [lambda api: api.get_devices(), lambda api: api.lock_charger("d1")],
+    ids=["read", "command"],
+)
+def test_connection_refused_is_an_api_error(refused, call):
     with pytest.raises(IndraApiError):
-        _api().get_devices()
-    assert _api().lock_charger("d1") is False
+        call(_api())
 
 
 def test_every_request_passes_a_timeout(stub, monkeypatch):
@@ -257,10 +270,15 @@ def test_every_request_passes_a_timeout(stub, monkeypatch):
 # -- the account email and mobile key never reach an error or the log ---------
 
 
-def test_errors_leave_out_email_and_mobile_key(refused, caplog):
+def test_errors_leave_out_email_and_mobile_key(refused):
     """The magic link URLs contain the email and mobile key; keep them private."""
     api = IndraApi("private.person@example.com", mobile_key="secret-mobile-key")
-    for call in (api.request_magic_link, lambda: api.get_token("hash")):
+    calls = (
+        api.request_magic_link,
+        lambda: api.get_token("hash"),
+        lambda: api.lock_charger("device-uid"),
+    )
+    for call in calls:
         with pytest.raises(IndraApiError) as err:
             call()
         text = str(err.value)
@@ -273,7 +291,3 @@ def test_errors_leave_out_email_and_mobile_key(refused, caplog):
         pytest.raises(IndraApiError, api.request_magic_link).value
     )
 
-    assert api.lock_charger("device-uid") is False
-    assert "PUT lock failed" in caplog.text
-    assert "private.person" not in caplog.text
-    assert "secret-mobile-key" not in caplog.text
